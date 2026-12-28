@@ -1,0 +1,1389 @@
+// ImGui settings menu and fps readout, for GameInfo::ui and GameInfo::message (see game_info.cpp).
+//
+// The render thread draws the frame with app::UiLock held (vulkan.cpp RenderUi), and the window thread runs
+// Message for every message after ImGui's. Draw must never make a blocking cross-thread call: it only posts.
+// So the fps in the title is posted (kFpsTitle), and the window thread sets it.
+//
+// On the headless harness there is no ImGui and no window, so everything but the option globals compiles out;
+// keyboard.cpp can still ask Open().
+#include "common/ui.h"
+
+#ifdef XBE_CONSOLE  // console/screen.cpp is the settings screen there
+#elif __has_include(<imgui.h>) && !defined(XBE_HEADLESS)
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cwchar>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+#include <imgui.h>
+#include <imgui_internal.h>  // ImGuiItemFlags_NoNav
+
+#include "app/app.h"
+#include "audio/audio.h"
+#include "common/characters.h"
+#include "common/cutscenes.h"
+#include "common/display.h"
+#include "common/fpv.h"
+#include "common/fur.h"
+#include "common/gamepad.h"
+#include "common/gameplay.h"
+#include "common/grass.h"
+#include "common/keyboard.h"
+#include "common/lighting.h"
+#include "common/mouse.h"
+#include "common/reflection.h"
+#include "common/rope.h"
+#include "common/vignette.h"
+#include "common/warp.h"
+#include "common/water.h"
+#include "core/input.h"
+#include "gpu/backend.h"
+#include "kernel/kernel.h"
+
+namespace xnet {
+// runtime xdk/xnet.cpp
+std::string LocalAddress();
+uint16_t Port();
+int PortError();
+}
+
+namespace ui {
+
+bool g_fps_overlay = false;
+bool g_fps_title = true;
+
+namespace {
+
+// the window owns the title; Draw posts this, Message (window thread) writes it
+constexpr uint32_t kFpsTitle = app::kMsgApp + 0x40;
+
+// virtual-key codes the menu reads
+constexpr int kMouse1 = 0x01, kEscape = 0x1B, kF1 = 0x70;
+
+std::atomic<bool> g_open{false};
+float g_fade = 1.0f;  // the menu's alpha as it fades in; render thread only
+// the quit prompt alone, over the game (the frontend's Start)
+std::atomic<bool> g_quit{false};
+// the launcher build's notice that the settings are in the launcher, where an Options item would open the menu
+std::atomic<bool> g_info{false};
+// the port of the controller that opened the menu, -1 a keyboard
+std::atomic<int> g_owner{-1};
+// Escape went to shut the menu or the prompt: it is not the game's Start until it is let go
+std::atomic<bool> g_esc_swallow{false};
+
+// the main tab to show next frame (Show asks for one, the bumpers turn), -1 none; the tab drawn now; the player
+// the Controls tab shows
+constexpr int kMainTabs = 7, kControlsTab = 3, kMultiplayerTab = 4, kQuitTab = 6;
+// the Quit tab's colour
+constexpr ImVec4 kDanger(0.93f, 0.33f, 0.33f, 1.0f);
+std::atomic<int> g_tab_target{-1};
+int g_tab_now = 0;
+int g_player_now = 0;
+
+// ImGui picks a tab when it is clicked or activated, not when the cursor reaches it: a tab the cursor arrives on is
+// picked, so the page under it is there to move down into. The tab the cursor was on, to tell arriving
+bool Arrived(ImGuiID& was) {
+    const bool focused = ImGui::IsItemFocused();
+    const bool arrived = focused && was != ImGui::GetItemID();
+    if (focused) was = ImGui::GetItemID();
+    return arrived;
+}
+ImGuiID g_main_focus = 0;
+bool g_tab_arrived = false;  // the cursor reached a tab this frame (its page follows); render thread only
+
+// the sounds of the menu, for the keyboard and the pads alone: a tab or setting changing, and the cursor moving.
+// A key or pad press counts for a moment, until the mouse is used
+void Cues(bool opened_before, bool settings_changed) {
+    static constexpr ImGuiKey kNav[] = {ImGuiKey_UpArrow,        ImGuiKey_DownArrow,      ImGuiKey_LeftArrow,
+                                        ImGuiKey_RightArrow,     ImGuiKey_Enter,          ImGuiKey_KeypadEnter,
+                                        ImGuiKey_Space,          ImGuiKey_Tab,            ImGuiKey_PageUp,
+                                        ImGuiKey_PageDown,       ImGuiKey_GamepadDpadUp,  ImGuiKey_GamepadDpadDown,
+                                        ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadFaceDown,
+                                        ImGuiKey_GamepadL1,      ImGuiKey_GamepadR1};
+    static double key_at = -1.0, mouse_at = -1.0, select_at = -1.0, move_at = -1.0;
+    static bool was_popup = false;
+    static ImGuiID nav = 0, active = 0;
+    static double active_at = 0.0;
+    static bool active_keys = false;
+    static const ImGuiWindow* nav_window = nullptr;
+    static int tab = 0;
+    const double now = ImGui::GetTime();
+    for (ImGuiKey k : kNav)
+        if (ImGui::IsKeyPressed(k)) key_at = now;
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseDown(ImGuiMouseButton_Right)) mouse_at = now;
+    const bool by_keys = key_at > mouse_at && now - key_at < 0.3;
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const ImGuiID id = g.NavId;
+    // an item taken up (a slider), or the cursor going into a list (the checkpoints) to pick from it
+    const bool activated = g.ActiveId != 0 && g.ActiveId != active && g.ActiveIdSource != ImGuiInputSource_Mouse;
+    // ... and let go of; a button's press is over at once and is not
+    const bool released = g.ActiveId == 0 && active != 0 && active_keys && now - active_at > 0.1;
+    if (g.ActiveId != active) active_at = now, active_keys = g.ActiveIdSource != ImGuiInputSource_Mouse;
+    active = g.ActiveId;
+    const ImGuiWindow* win = g.NavWindow;
+    const bool entered = win != nav_window && win && (win->Flags & ImGuiWindowFlags_ChildWindow) &&
+                         !(win->ChildFlags & ImGuiChildFlags_NavFlattened) && !(win->Flags & ImGuiWindowFlags_Popup);
+    const bool left = win != nav_window && nav_window && !entered;
+    nav_window = win;
+    const bool moved = id != nav && opened_before;
+    nav = id;
+    const bool tab_changed = g_tab_now != tab && opened_before;
+    tab = g_tab_now;
+    // a dropdown opening or closing
+    const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool popup_changed = popup != was_popup && opened_before;
+    was_popup = popup;
+    // the bumpers turn the tabs without a key, so a tab is by the mouse only while it was just used
+    const bool by_mouse = now - mouse_at < 0.3;
+    const bool select = ((tab_changed && !by_mouse) || ((settings_changed || popup_changed || activated || entered) && by_keys)) &&
+                        now - select_at >= 0.05;
+    if (!app::Get().menu_sounds) return;
+    if (select) {
+        audio::Play(audio::Cue::Select);
+        select_at = move_at = now;
+    } else if ((moved || released || left) && by_keys && !g_tab_arrived && !popup_changed && now - move_at >= 0.05) {
+        audio::Play(audio::Cue::Move);
+        move_at = now;
+    }
+}
+
+// the game is held while the menu or the prompt is up (kernel::Hold), but for a multiplayer match, which runs on for
+// the other players (Draw lets go or holds again as a match starts or ends under the menu)
+void Hold() { kernel::Hold((g_open.load() || g_quit.load() || g_info.load()) && !warp::Multiplayer()); }
+
+// the menu shows or goes
+void SetOpen(bool open) {
+    // whatever is held as the menu shuts stays off the game's pads until it is let go, even if the game never polled
+    // them while the menu was up (it is held then)
+    if (!open && g_open.load())
+        for (int port = 0; port < input::kPorts; port++) ui::Muzzle(port);
+    g_open.store(open);
+    if (!open) g_owner.store(-1);
+    Hold();
+}
+
+// the prompt shows or goes
+void SetQuit(bool quit) {
+    g_quit.store(quit);
+    Hold();
+}
+
+// the notice shows or goes
+void SetInfo(bool info) {
+    g_info.store(info);
+    if (!info) g_owner.store(-1);
+    Hold();
+}
+
+// the menu shut from the render thread (its X, a warp): the window thread takes the cursor back as Message does
+void Close() {
+    SetOpen(false);
+    app::Post(mouse::kRefresh);
+}
+
+// what the pads did this frame for the menu to read (PadFrame sets it, render thread)
+struct PadEdges {
+    bool a = false, b = false, y = false;  // A, B and Y just pressed
+    float scroll = 0.0f;        // pixels the right stick scrolls the page
+} g_pad;
+
+std::atomic<double> g_fps{0.0};
+
+// the display's modes, asked once
+const std::vector<app::Mode>& Modes() {
+    static const std::vector<app::Mode> modes = app::DisplayModes();
+    return modes;
+}
+
+// the set of controls (keyboard::Mode) the player tabs show, the same in each: the one in use when the menu opened,
+// until picked
+int g_controls_mode = keyboard::kSinglePlayer;
+
+// the keyboard action waiting for its new key, -1 none, whose, in which set and which of its keys; render thread only
+int g_rebind = -1;
+int g_rebind_player = 0;
+int g_rebind_mode = 0;
+int g_rebind_slot = 0;
+// a rebind waits for every key to be up before it takes one, so the click that started it is not the key
+bool g_rebind_armed = false;
+// after a rebind, frames left until its key counts as let go: ImGui would otherwise take it as a click too (a
+// mouse button is released to ImGui a frame or so after app::KeyDown says so)
+int g_rebind_settle = 0;
+constexpr int kSettleFrames = 3;
+
+// a rebind is waiting, for the window thread: Escape then cancels it instead of shutting the menu
+std::atomic<bool> g_rebinding{false};
+
+// how long the menu's settings hold still before it saves them
+constexpr double kSaveDelay = 0.5;
+
+// the waiting row's Cancel was under the mouse last frame: a left click there cancels instead of binding Mouse 1
+bool g_cancel_hovered = false;
+
+bool AnyDown() {
+    for (int vk = 1; vk < 0x100; vk++)
+        if (keyboard::Bindable(vk) && app::KeyDown(vk)) return true;
+    return false;
+}
+
+// the menu is up and an action is waiting: the first key or button pressed is its new one
+void PollRebind() {
+    struct Mirror {
+        ~Mirror() { g_rebinding.store(g_rebind >= 0); }
+    } mirror;
+    g_rebind_settle = AnyDown() ? (g_rebind_settle ? kSettleFrames : 0) : std::max(g_rebind_settle - 1, 0);
+    if (g_rebind < 0) return;
+    if (app::KeyDown(kEscape) || g_pad.b) {
+        g_rebind = -1;
+        g_rebind_settle = kSettleFrames;
+        return;
+    }
+    if (!g_rebind_armed) {
+        g_rebind_armed = !AnyDown();
+        return;
+    }
+    for (int vk = 1; vk < 0x100; vk++) {
+        if (!keyboard::Bindable(vk) || !app::KeyDown(vk)) continue;
+        if (vk == kMouse1 && g_cancel_hovered) {
+            g_rebind = -1;
+            g_rebind_settle = kSettleFrames;
+            return;
+        }
+        // a key drives one of the player's actions once: wherever it was, it swaps with the key it replaces (this
+        // action's other slot included)
+        int& target = keyboard::g_keys[g_rebind_mode][g_rebind_player][g_rebind][g_rebind_slot];
+        for (auto& keys : keyboard::g_keys[g_rebind_mode][g_rebind_player])
+            for (int& k : keys)
+                if (&k != &target && k == vk) k = target;
+        target = vk;
+        g_rebind = -1;
+        g_rebind_settle = kSettleFrames;
+        return;
+    }
+}
+
+// a hint under the setting before it: smaller, dimmed and wrapped, lined up with a checkbox's label
+void Hint(const char* text, bool checkbox = false) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float indent = checkbox ? ImGui::GetFrameHeight() + style.ItemInnerSpacing.x : 0.0f;
+    ImGui::PushFont(nullptr, std::max(std::round(style.FontSizeBase * 0.8f), 11.0f));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - style.ItemSpacing.y * 0.5f);  // close to its setting
+    if (indent > 0) ImGui::Indent(indent);
+    ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+    if (indent > 0) ImGui::Unindent(indent);
+    ImGui::PopFont();
+}
+
+// a hint as a dotted list, under the setting before it as Hint
+void Hints(std::initializer_list<const char*> lines) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    ImGui::PushFont(nullptr, std::max(std::round(style.FontSizeBase * 0.8f), 11.0f));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - style.ItemSpacing.y * 0.5f);
+    ImGui::PushStyleColor(ImGuiCol_Text, style.Colors[ImGuiCol_TextDisabled]);
+    for (const char* line : lines) {
+        ImGui::Bullet();
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", line);  // wrapped lines line up under the first, past the bullet
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+}
+
+// a percent slider with a Reset beside it, greyed out while the value is its default
+void Slider(const char* label, uint32_t* v, uint32_t min, uint32_t max, uint32_t def) {
+    ImGui::PushID(label);
+    const float reset = ImGui::CalcTextSize("Reset").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - reset - ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::SliderScalar("##slider", ImGuiDataType_U32, v, &min, &max, "%u");
+    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::BeginDisabled(*v == def);
+    if (ImGui::Button("Reset")) *v = def;
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
+    ImGui::TextUnformatted(label);
+    ImGui::PopID();
+}
+
+// the device in a player's keyboard, mouse or controller slot; picking one another player has moves it here
+void DeviceCombo(int player, input::Kind kind) {
+    using input::Kind;
+    const std::vector<input::Device> devices = input::Devices(kind);
+    const std::string held = input::Assigned(player, kind);
+    const char* all = kind == Kind::Keyboard ? "All other keyboards" : "All other mice";
+    // a device no longer connected keeps its name, without the #n
+    auto label = [&](const std::string& key) -> std::string {
+        if (key.empty()) return "None";
+        if (key == input::kAll) return all;
+        for (const input::Device& d : devices)
+            if (d.key == key) return d.label;
+        return key.substr(0, key.rfind('#')) + " (not connected)";
+    };
+    // whose it is now, when another player's
+    auto whose = [&](const std::string& key) -> std::string {
+        const int p = input::Holder(kind, key);
+        return p >= 0 && p != player ? "  (player " + std::to_string(p + 1) + ")" : "";
+    };
+    ImGui::PushID(int(kind));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##device", label(held).c_str())) {
+        auto option = [&](const std::string& key, const std::string& text) {
+            if (ImGui::Selectable((text + whose(key) + "##" + key).c_str(), held == key)) input::Assign(player, kind, key);
+        };
+        option("", "None");
+        if (kind != Kind::Controller) option(input::kAll, all);
+        for (const input::Device& d : devices) option(d.key, d.label);
+        ImGui::EndCombo();
+    }
+    if (kind != Kind::Controller && held == input::kAll && ImGui::IsItemHovered())
+        ImGui::SetTooltip("Uses every %s not given to another player", kind == Kind::Keyboard ? "keyboard" : "mouse");
+    ImGui::PopID();
+}
+
+// a player's devices, and whether new controllers find a player on their own (shared by all, under each tab)
+void DrawDevices(int player) {
+    ImGui::SeparatorText("Devices");
+    for (input::Kind kind : {input::Kind::Keyboard, input::Kind::Mouse, input::Kind::Controller}) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(kind == input::Kind::Keyboard ? "Keyboard" : kind == input::Kind::Mouse ? "Mouse" : "Controller");
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.2f);
+        DeviceCombo(player, kind);
+    }
+    bool auto_assign = input::AutoAssign();
+    if (ImGui::Checkbox("New controllers go to the first player without one", &auto_assign))
+        input::SetAutoAssign(auto_assign);
+}
+
+// a player's controller options, the game's own two (they replace its Options menu's)
+void DrawController(int player) {
+    ImGui::SeparatorText("Controller");
+    ImGui::Checkbox("Invert aim", &gamepad::g_invert_aim[player]);
+    Hint("Up on the right stick aims down while aiming. The camera and the mouse aren't affected.", true);
+    ImGui::Checkbox("Vibration", &gamepad::g_vibration[player]);
+    ImGui::BeginDisabled(!gamepad::g_vibration[player]);
+    Slider("Vibration %", &gamepad::g_vibration_percent[player], 0, 100, 100);
+    ImGui::EndDisabled();
+    Hint("How hard the controller shakes. Takes effect from the next rumble.");
+}
+
+// a player's mouse look, in one set of controls
+void DrawMouse(int mode, int player) {
+    ImGui::SeparatorText("Mouse");
+    ImGui::Checkbox("Mouse look", &mouse::g_look[mode][player]);
+    Hint("Move the mouse to look around. Open this menu (F1) or press Alt+Tab to get the cursor back.", true);
+    Slider("Horizontal %", &mouse::g_sensitivity[mode][player], 10, 500, mouse::kDefaultSensitivity);
+    Slider("Vertical %", &mouse::g_sensitivity_y[mode][player], 10, 500, mouse::kDefaultSensitivity);
+    ImGui::Checkbox("Invert Y", &mouse::g_invert_y[mode][player]);
+}
+
+// a player's keys, in one set of controls
+void DrawKeys(int mode, int player) {
+    // another player's tab or set: its rebind is done
+    if (g_rebind >= 0 && (g_rebind_player != player || g_rebind_mode != mode)) g_rebind = -1;
+    PollRebind();
+    g_cancel_hovered = false;  // the waiting row sets it again as it draws
+    ImGui::SeparatorText("Keyboard");
+    Hint("Each action can have two keys or mouse buttons. Click a slot, then press the key you want.");
+    Hint("Right-click a slot (Y on a controller) to clear it. Picking a key that is already used swaps the two.");
+    // a frame per part of the controller; the frame names the part, so a row only names its action
+    struct Row {
+        int action;
+        const char* label;
+    };
+    struct Group {
+        const char* title;
+        std::vector<Row> rows;
+    };
+    using namespace keyboard;
+    static const Group kGroups[] = {
+        {"Left stick", {{kMoveUp, "Up"}, {kMoveDown, "Down"}, {kMoveLeft, "Left"}, {kMoveRight, "Right"},
+                        {kLS, "Click"}}},
+        {"Right stick (camera)", {{kCamUp, "Up"}, {kCamDown, "Down"}, {kCamLeft, "Left"}, {kCamRight, "Right"},
+                                  {kRS, "Click"}}},
+        {"D-pad", {{kDpadUp, "Up"}, {kDpadDown, "Down"}, {kDpadLeft, "Left"}, {kDpadRight, "Right"}}},
+        {"Face buttons", {{kA, "A"}, {kB, "B"}, {kX, "X"}, {kY, "Y"}}},
+        {"Shoulders and triggers", {{kLB, "LB (white)"}, {kRB, "RB (black)"}, {kLT, "LT"}, {kRT, "RT"}}},
+        {"Start / Back", {{kStart, "Start"}, {kBack, "Back"}}},
+    };
+    // two columns, the groups in pairs: the sticks, d-pad and face buttons, shoulders and start / back
+    if (!ImGui::BeginTable("##groups", 2, ImGuiTableFlags_SizingStretchSame)) return;
+    for (const Group& g : kGroups) {
+        ImGui::TableNextColumn();
+        ImGui::PushID(g.title);
+        ImGui::BeginChild("##group", ImVec2(0, 0),
+                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened);
+        ImGui::SeparatorText(g.title);
+        // label, the action's keys side by side, then its Reset; the keys line up down the frame
+        const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+        const float reset = std::max(ImGui::CalcTextSize("Reset").x, ImGui::CalcTextSize("Cancel").x) +
+                            ImGui::GetStyle().FramePadding.x * 2.0f;  // the same button, either label
+        const float avail = ImGui::GetContentRegionAvail().x;
+        const float column = ImGui::GetCursorPosX() + avail * 0.3f;
+        const float key_w = std::max((avail * 0.7f - reset - spacing * kSlots) / kSlots, 1.0f);
+        for (const Row& r : g.rows) {
+            ImGui::PushID(r.action);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(r.label);
+            ImGui::SameLine(column);
+            for (int s = 0; s < kSlots; s++) {
+                if (s) ImGui::SameLine(0, spacing);
+                ImGui::PushID(s);
+                const bool waiting = g_rebind == r.action && g_rebind_slot == s;
+                if (ImGui::Button(waiting ? "press..." : KeyName(g_keys[mode][player][r.action][s]),
+                                  ImVec2(key_w, 0)) &&
+                    !g_rebind_settle) {
+                    g_rebind = r.action;
+                    g_rebind_player = player;
+                    g_rebind_mode = mode;
+                    g_rebind_slot = s;
+                    g_rebind_armed = false;
+                }
+                // right click unbinds, but not while a rebind waits or has just taken its key: then the click is
+                // Mouse 2 being bound, which PollRebind takes before this button sees it
+                // (Y on a slot the pad has focused does too)
+                if ((ImGui::IsItemClicked(ImGuiMouseButton_Right) || (g_pad.y && ImGui::IsItemFocused())) &&
+                    g_rebind < 0 && !g_rebind_settle)
+                    g_keys[mode][player][r.action][s] = 0;
+                ImGui::PopID();
+            }
+            ImGui::SameLine(0, spacing);
+            if (g_rebind == r.action) {
+                // waiting: Reset becomes Cancel, which PollRebind honours when the left click lands on it
+                ImGui::Button("Cancel", ImVec2(reset, 0));
+                g_cancel_hovered = ImGui::IsItemHovered();
+            } else {
+                ImGui::BeginDisabled(IsDefault(mode, player, r.action));
+                if (ImGui::Button("Reset", ImVec2(reset, 0))) ResetKey(mode, player, r.action);
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("default: %s", ActionDefault(r.action).c_str());
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        ImGui::PopID();
+    }
+    ImGui::EndTable();
+    if (ImGui::Button("Default keys")) {
+        keyboard::ResetKeys(mode, player);
+        g_rebind = -1;
+    }
+}
+
+// the Debug tab: warps to a checkpoint, a level or a cutscene (warp.cpp runs them on the main thread)
+void DrawWarp() {
+    static char filter[64] = "";
+    static int checkpoint = -1;
+    static int level = 0, spawn = 0, cut_level = 0, cut_index = 0;
+
+    const int current = warp::CurrentLevel();
+    const char* current_name = warp::LevelName(current);
+    ImGui::SeparatorText("Current level");
+    ImGui::Text("%d %s", current, current_name ? current_name : "");
+    const std::string status = warp::Status();
+    if (!status.empty()) ImGui::TextDisabled("%s", status.c_str());
+
+    ImGui::SeparatorText("Checkpoints");
+    Hint("Warning: these start a new game. Don't save afterwards over a save you want to keep.");
+    ImGui::InputTextWithHint("##filter", "filter by name or level", filter, sizeof filter);
+    const std::vector<warp::Checkpoint>& list = warp::Checkpoints();
+    auto matches = [](const std::string& s) {
+        std::string a = s, b = filter;
+        for (char& c : a) c = char(std::tolower(uint8_t(c)));
+        for (char& c : b) c = char(std::tolower(uint8_t(c)));
+        return a.find(b) != std::string::npos;
+    };
+    if (ImGui::BeginListBox("##checkpoints", ImVec2(-FLT_MIN, ImGui::GetTextLineHeightWithSpacing() * 10))) {
+        for (int i = 0; i < int(list.size()); i++) {
+            const warp::Checkpoint& c = list[size_t(i)];
+            const char* ln = warp::LevelName(c.level);
+            if (!ln) continue;  // the multiplayer ones, whose levels are another table's
+            char row[192];
+            std::snprintf(row, sizeof row, "%3d  %-20s spawn %-3d %s", i, ln, c.spawn, c.name.c_str());
+            if (filter[0] && !matches(row)) continue;
+            if (ImGui::Selectable(row, checkpoint == i, ImGuiSelectableFlags_AllowDoubleClick)) {
+                checkpoint = i;
+                // a second A on the same row soon after the first is a double click
+                static int tapped = -1;
+                static double tapped_at = 0.0;
+                bool again = ImGui::IsMouseDoubleClicked(0);
+                if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+                    const double now = ImGui::GetTime();
+                    again = again || (tapped == i && now - tapped_at < 0.5);
+                    tapped = i, tapped_at = now;
+                }
+                if (again && warp::GoCheckpoint(i)) Close();
+            }
+        }
+        ImGui::EndListBox();
+    }
+    ImGui::BeginDisabled(checkpoint < 0);
+    if (ImGui::Button("Start at checkpoint") && warp::GoCheckpoint(checkpoint)) Close();
+    ImGui::EndDisabled();
+    Hint("Or double-click one. Earlier checkpoints count as completed.");
+
+    // the levels that exist, for the combos
+    std::string items;
+    std::vector<int> ids;
+    for (int i = 0; i < warp::kLevels; i++)
+        if (const char* n = warp::LevelName(i)) {
+            items += std::to_string(i) + " " + n + '\0';
+            ids.push_back(i);
+        }
+    items += '\0';
+    auto level_combo = [&](const char* label, int* v) {
+        int idx = int(std::find(ids.begin(), ids.end(), *v) - ids.begin());
+        if (idx == int(ids.size())) idx = 0;
+        ImGui::Combo(label, &idx, items.c_str());
+        *v = ids[size_t(idx)];
+    };
+
+    ImGui::SeparatorText("Level");
+    level_combo("Level##level", &level);
+    ImGui::InputInt("Spawn", &spawn);
+    spawn = std::clamp(spawn, 0, 255);
+    if (ImGui::Button("Load level") && warp::GoLevel(level, spawn)) Close();
+    Hint("Starts with no progress.");
+
+    ImGui::SeparatorText("Cutscenes");
+    int found_level = -1;
+    const std::vector<int> found = warp::Cutscenes(&found_level);
+    if (found_level >= 0) {
+        const char* fn = warp::LevelName(found_level);
+        ImGui::Text("In %s:", fn ? fn : "this level");
+        if (found.empty()) ImGui::TextDisabled("none");
+        for (size_t i = 0; i < found.size(); i++) {
+            if (i % 10) ImGui::SameLine();
+            if (ImGui::Button(std::to_string(found[i]).c_str()) && warp::PlayCutscene(found_level, found[i])) Close();
+        }
+    }
+    level_combo("Level##cut", &cut_level);
+    ImGui::InputInt("Cutscene", &cut_index);
+    cut_index = std::clamp(cut_index, 0, 255);
+    if (ImGui::Button("Play cutscene") && warp::PlayCutscene(cut_level, cut_index)) Close();
+    Hint("Loads the level first. Nothing plays if that level doesn't have it.");
+}
+
+// the pads' buttons the menu reads, one port's or all the ones that drive it together
+struct Buttons {
+    bool a = false, b = false, y = false, start = false, back = false;
+    bool lb = false, rb = false, lt = false, rt = false;
+    bool up = false, down = false, left = false, right = false;
+    float lx = 0.0f, ly = 0.0f, ry = 0.0f;  // sticks, -1 to 1, up positive, past a dead zone
+
+    void Add(const Buttons& o) {
+        a |= o.a, b |= o.b, y |= o.y, start |= o.start, back |= o.back;
+        lb |= o.lb, rb |= o.rb, lt |= o.lt, rt |= o.rt;
+        up |= o.up, down |= o.down, left |= o.left, right |= o.right;
+        if (std::fabs(o.lx) > std::fabs(lx)) lx = o.lx;
+        if (std::fabs(o.ly) > std::fabs(ly)) ly = o.ly;
+        if (std::fabs(o.ry) > std::fabs(ry)) ry = o.ry;
+    }
+};
+
+float Stick(int16_t v) {
+    constexpr float kDead = 0.25f;
+    const float a = (std::fabs(float(v)) / 32768.0f - kDead) / (1.0f - kDead);
+    return a <= 0.0f ? 0.0f : std::copysign(std::min(a, 1.0f), float(v));
+}
+
+Buttons ReadPad(int port) {
+    Buttons b;
+    const input::Pad p = input::Raw(port);
+    if (!p.connected) return b;
+    b.up = p.buttons & (1 << 0), b.down = p.buttons & (1 << 1), b.left = p.buttons & (1 << 2);
+    b.right = p.buttons & (1 << 3), b.start = p.buttons & (1 << 4), b.back = p.buttons & (1 << 5);
+    b.a = p.analog[0] > 0x40, b.b = p.analog[1] > 0x40, b.y = p.analog[3] > 0x40;
+    b.rb = p.analog[4] > 0x40, b.lb = p.analog[5] > 0x40;  // black and white are the right and left bumpers
+    b.lt = p.analog[6] > 0x80, b.rt = p.analog[7] > 0x80;
+    b.lx = Stick(p.lx), b.ly = Stick(p.ly), b.ry = Stick(p.ry);
+    return b;
+}
+
+// the menu or prompt is up and an item holds the keyboard or the pad: B shuts nothing then
+bool Busy() {
+    // the cursor is in a child window of its own (a list box), or the menu layer: B steps out of it first
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const ImGuiWindow* nav = g.NavWindow;
+    const bool inside = nav && ((nav != nav->RootWindow && !(nav->RootWindowForNav->Flags & ImGuiWindowFlags_Popup) &&
+                                 nav->RootWindowForNav->ParentWindow) ||
+                                g.NavLayer != ImGuiNavLayer_Main);
+    return g_rebind >= 0 || inside || ImGui::IsAnyItemActive() ||
+           ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
+
+// the pads, once a frame, before the menu draws. Start with Back opens or shuts the menu from any pad, and while the
+// menu or the prompt is up the pads drive ImGui's navigation: the left stick and d-pad move, A activates, B backs
+// out, LB and RB turn the tabs, the right stick scrolls the page. (ImGui's backends read
+// no pads: the game is held, and X, which opens ImGui's window switcher, and the shoulders, which tweak, stay ours.)
+// In a match, which runs on, only the pad that opened the menu drives it.
+void PadFrame(bool open, bool quit) {
+    ImGuiIO& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    const bool shown = open || quit;
+    const bool match = warp::Multiplayer();
+    const int owner = g_owner.load();
+
+    Buttons drive;
+    bool combo = false;
+    int combo_port = -1;
+    for (int port = 0; port < input::kPorts; port++) {
+        const Buttons b = ReadPad(port);
+        if (b.start && b.back) combo = true, combo_port = port;
+        if (shown && (!match || port == owner)) drive.Add(b);
+    }
+
+    static Buttons last;
+    static bool was_shown = false, was_combo = false, fed = false;
+    static double toggled = -1.0;
+    const double now = ImGui::GetTime();
+    g_pad = PadEdges{};
+    if (shown && !was_shown) last = drive;  // the buttons held as it opened are not presses
+    was_shown = shown;
+    auto pressed = [&](bool Buttons::*button) { return drive.*button && !(last.*button); };
+
+    // Start with Back; a second after Start shut it alone does not open it again
+    const bool combo_pressed = combo && !was_combo;
+    was_combo = combo;
+    if (combo_pressed && now - toggled > 0.3) {
+        toggled = now;
+        if (open) Close();
+        else ui::Show(ui::Tab::Last, combo_port);
+        last = drive;
+        return;
+    }
+    // Start alone shuts the menu or the prompt
+    if (shown && pressed(&Buttons::start)) {
+        toggled = now;
+        if (open) Close();
+        else SetQuit(false), SetInfo(false);
+        last = drive;
+        return;
+    }
+
+    g_pad.b = pressed(&Buttons::b);
+    g_pad.y = pressed(&Buttons::y);
+    if (open) {
+        if (g_pad.b && !Busy()) {  // B with nothing to back out of
+            Close();
+            last = drive;
+            return;
+        }
+        const int step = (pressed(&Buttons::rb) ? 1 : 0) - (pressed(&Buttons::lb) ? 1 : 0);
+        if (step)
+            g_tab_target.store((g_tab_now + kMainTabs + step) % kMainTabs);
+        if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+            g_pad.scroll = -drive.ry * std::fabs(drive.ry) * 1100.0f * (ImGui::GetFontSize() / 13.0f) * io.DeltaTime;
+    }
+    last = drive;
+
+    if (!shown && !fed) return;
+    fed = shown;
+    io.AddKeyEvent(ImGuiKey_GamepadFaceDown, drive.a);
+    io.AddKeyEvent(ImGuiKey_GamepadFaceRight, drive.b);
+    io.AddKeyEvent(ImGuiKey_GamepadFaceUp, drive.y);
+    // the left stick presses the d-pad's keys (ImGui moves the cursor with those alone, and repeats them as they are
+    // held): past half way along the axis it leans on more, and let go again at a third
+    static bool stick_up = false, stick_down = false, stick_left = false, stick_right = false;
+    auto lean = [](float v, bool& on, bool along) {
+        on = along && v > (on ? 0.33f : 0.5f);
+        return on;
+    };
+    const bool horizontal = std::fabs(drive.lx) > std::fabs(drive.ly);
+    lean(-drive.lx, stick_left, horizontal), lean(drive.lx, stick_right, horizontal);
+    lean(drive.ly, stick_up, !horizontal), lean(-drive.ly, stick_down, !horizontal);
+    io.AddKeyEvent(ImGuiKey_GamepadDpadUp, drive.up || stick_up);
+    io.AddKeyEvent(ImGuiKey_GamepadDpadDown, drive.down || stick_down);
+    io.AddKeyEvent(ImGuiKey_GamepadDpadLeft, drive.left || stick_left);
+    io.AddKeyEvent(ImGuiKey_GamepadDpadRight, drive.right || stick_right);
+}
+
+// the quit prompt's body: Yes and No, No where the cursor starts. B, Esc and N are No too (ImGui's own back out leaves a
+// modal up), Y is Yes
+bool QuitBody() {
+    if (kLauncherSettings) ImGui::SetWindowFontScale(1.35f);  // the launcher build's only window: a clear one
+    ImGui::TextUnformatted("Quit the game?");
+    ImGui::TextDisabled("Progress since your last save will be lost.");
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.8f));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(st.FramePadding.x * 3.0f, st.FramePadding.y * 1.5f));
+    if (ImGui::Button(kLauncherSettings ? "Yes" : "Quit") || (kLauncherSettings && ImGui::IsKeyPressed(ImGuiKey_Y, false)))
+        app::Quit();  // only posts: the window thread closes
+    ImGui::SameLine();
+    const bool cancel = ImGui::Button(kLauncherSettings ? "No" : "Cancel") ||
+                        (kLauncherSettings && ImGui::IsKeyPressed(ImGuiKey_N, false));
+    ImGui::SetItemDefaultFocus();
+    ImGui::PopStyleVar();
+    if (kLauncherSettings) {
+        ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.4f));
+        ImGui::TextDisabled("Arrows or d-pad to choose, Enter or A to confirm. Esc or B: No.");
+    }
+    return !cancel && !g_pad.b;
+}
+
+// the launcher build's notice: where the settings the game's Options pages had are made. A, B, Esc or Enter close it
+bool InfoBody() {
+    ImGui::SetWindowFontScale(1.35f);
+    ImGui::TextUnformatted("Settings are in the launcher");
+    ImGui::TextDisabled("Close the game and open the launcher to change controls, invert aim, vibration,");
+    ImGui::TextDisabled("graphics and audio. They apply the next time you play.");
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.8f));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(st.FramePadding.x * 3.0f, st.FramePadding.y * 1.5f));
+    const bool ok = ImGui::Button("OK");
+    ImGui::SetItemDefaultFocus();
+    ImGui::PopStyleVar();
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.4f));
+    ImGui::TextDisabled("A, B, Enter or Esc to close.");
+    return !ok && !g_pad.b;
+}
+
+}  // namespace
+
+void Draw(double fps) {
+    static bool was_open = false;
+    static double last_fps = -1.0;
+    static bool last_title = !g_fps_title;
+    static int last_look = -1;
+    PadFrame(g_open.load(), g_quit.load() || g_info.load());
+    const bool open = g_open.load();
+    const bool quit = g_quit.load();
+    const bool info = g_info.load() && !quit;
+    if (!open) g_rebind = -1;  // closing the menu cancels a rebind
+    if (open && !was_open) g_controls_mode = keyboard::ActiveMode();
+    if ((open || quit || info) && kernel::Held() == warp::Multiplayer()) kernel::Hold(!warp::Multiplayer());
+
+    // the menu saves itself: once its settings have held still for kSaveDelay (not every frame of a slider's drag),
+    // and as it shuts
+    static std::string seen;
+    static double seen_at = 0.0;
+    bool settings_changed = false;
+    if (open) {
+        std::string now = app::SettingsText();
+        const double t = ImGui::GetTime();
+        if (now != seen) settings_changed = was_open, seen = std::move(now), seen_at = t;
+        else if (t - seen_at >= kSaveDelay) app::SaveChanged();
+    } else if (was_open) {
+        app::SaveChanged();
+    }
+    const bool opened_before = was_open;
+    was_open = open;
+
+    // not from here: setting the title from the render thread could deadlock on the window thread's UiLock; post
+    if (fps != last_fps || g_fps_title != last_title) {
+        last_fps = fps;
+        last_title = g_fps_title;
+        g_fps.store(fps);
+        app::Post(kFpsTitle);
+    }
+
+    // the window thread takes or lets go of the cursor, as a player with a mouse turns mouse look on or off, or gets
+    // or loses the mouse
+    // or its set of controls changes with the level
+    int look = 0;
+    const int in_use = keyboard::ActiveMode();
+    for (int p = 0; p < input::kPorts; p++)
+        if (mouse::g_look[in_use][p] && input::Has(p, input::Kind::Mouse)) look |= 1 << p;
+    if (look != last_look) {
+        last_look = look;
+        app::Post(mouse::kRefresh);
+    }
+
+    if (g_fps_overlay) {
+        ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.35f);
+        const ImGuiWindowFlags flags =
+            ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize |
+            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(ImGui::GetStyle().WindowPadding.x * 0.45f,
+                                                                ImGui::GetStyle().WindowPadding.y * 0.35f));
+        if (ImGui::Begin("##fps", nullptr, flags))
+            ImGui::Text("%.0f FPS (%.2f ms)", fps, fps > 0.0 ? 1000.0 / fps : 0.0);
+        ImGui::End();
+        ImGui::PopStyleVar();
+    }
+
+    // the prompt alone: a modal over the game, which is held. It goes when Cancel, B or Esc shut it
+    if (quit && !open) {
+        if (!ImGui::IsPopupOpen("Quit?")) ImGui::OpenPopup("Quit?");
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        bool up = false;
+        if (ImGui::BeginPopupModal("Quit?", nullptr,
+                                   ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar)) {
+            up = QuitBody();
+            if (!up) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        // the prompt sounds like the menu
+        static bool was_quit = false;
+        if (!open) Cues(was_quit, false);
+        was_quit = up;
+        if (!up) {
+            SetQuit(false);
+            app::Post(mouse::kRefresh);
+        }
+    }
+    // the notice alone, as the prompt: OK, A, B, Start or Esc shut it
+    if (info && !open) {
+        if (!ImGui::IsPopupOpen("Settings")) ImGui::OpenPopup("Settings");
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        bool up = false;
+        if (ImGui::BeginPopupModal("Settings", nullptr,
+                                   ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar)) {
+            up = InfoBody();
+            if (!up) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        static bool was_info = false;
+        Cues(was_info, false);
+        was_info = up;
+        if (!up) {
+            SetInfo(false);
+            app::Post(mouse::kRefresh);
+        }
+    }
+    if (!open) return;
+
+    app::Settings& s = app::Get();
+    // the whole display but for a margin; the mouse can still reach every edge
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float scale = ImGui::GetFontSize() / 13.0f;  // the minimums were set with ImGui's 13 px font
+    const float margin = std::max(std::round(std::min(display.x, display.y) * 0.04f), 12.0f * scale);
+    ImGui::SetNextWindowPos(ImVec2(margin, margin), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(std::max(display.x - margin * 2.0f, 1.0f), std::max(display.y - margin * 2.0f, 1.0f)),
+                             ImGuiCond_Always);
+    if (!was_open) ImGui::SetNextWindowFocus();
+    // the menu fades in with the blur behind it (vulkan.cpp Redisplay: the same time and curve)
+    static double opened_at = 0.0;
+    if (!opened_before) opened_at = ImGui::GetTime();
+    float fade = std::min(float((ImGui::GetTime() - opened_at) / 0.11), 1.0f);
+    fade = fade * fade * (3.0f - 2.0f * fade);
+    g_fade = fade;
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, fade);
+    bool keep_open = true;
+    if (ImGui::Begin("Settings", &keep_open,
+                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings)) {
+        // roomier rows, so the pad's cursor is easy to follow and a thumb-sized target is easy to hit
+        const ImGuiStyle& base = ImGui::GetStyle();
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(base.FramePadding.x * 1.25f, base.FramePadding.y * 1.5f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(base.ItemSpacing.x, base.ItemSpacing.y * 1.25f));
+        bool keys_shown = false;
+        const float row_y = ImGui::GetCursorPosY();
+        if (ImGui::BeginTabBar("##tabs")) {
+            // each tab scrolls on its own above the footer line
+            const float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+            const int target = g_tab_target.exchange(-1);
+            int index = 0;
+            // the tabs' pills: the selected one's, and the hovered or pad-focused one's, drawn together so that a tab that
+            // is being picked has the accent the frame it is picked and the one before it lets go (ImGui moves the
+            // selection a frame later)
+            struct Pill {
+                ImVec2 lo, hi;
+                const char* name;
+                bool hot;
+            } pills[kMainTabs] = {};
+            int shown = 0, pending = -1;
+            auto tab = [&](const char* name) {
+                const int mine = index++;
+                // the pad's cursor is the tab's highlight alone, no border (the tab draws its cursor as it begins)
+                ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_Text, mine == kQuitTab ? kDanger : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+                const bool selected =
+                    ImGui::BeginTabItem(name, nullptr, target == mine ? ImGuiTabItemFlags_SetSelected : 0);
+                ImGui::PopStyleColor(2);
+                // ImGui picks the first item to hold the cursor from the first press of a direction, which then moves
+                // nothing: the open tab holds it from the start
+                if (selected && ImGui::GetCurrentContext()->NavId == 0) {
+                    ImGuiContext& g = *ImGui::GetCurrentContext();
+                    const ImVec2 origin = g.CurrentWindow->Pos;
+                    ImGui::SetNavID(ImGui::GetItemID(), g.NavLayer, g.CurrentFocusScopeId,
+                                    ImRect(ImGui::GetItemRectMin().x - origin.x, ImGui::GetItemRectMin().y - origin.y,
+                                           ImGui::GetItemRectMax().x - origin.x, ImGui::GetItemRectMax().y - origin.y));
+                }
+                const bool arrived = Arrived(g_main_focus) && !selected;
+                if (arrived) g_tab_target.store(mine), g_tab_arrived = true;
+                // drawn once the tabs are all in (below), when the one that is becoming selected is known
+                pills[mine] = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), name,
+                               ImGui::IsItemHovered()};
+                if (selected) shown = mine;
+                if (!selected && (arrived || target == mine || ImGui::IsItemClicked())) pending = mine;
+                if (!selected) return false;
+                g_tab_now = mine;
+                ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.6f));  // air between the tabs and the page
+                // a page fades in as its tab is picked (the one before is already gone: only the shown tab is submitted)
+                static int faded_tab = -1;
+                static double faded_at = 0.0;
+                if (faded_tab != mine) faded_tab = mine, faded_at = ImGui::GetTime();
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::min(float((ImGui::GetTime() - faded_at) / 0.15), 1.0f) * g_fade);
+                ImGui::BeginChild("##page", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
+                if (g_pad.scroll != 0.0f) ImGui::SetScrollY(ImGui::GetScrollY() + g_pad.scroll);
+                return true;
+            };
+            auto end_tab = [] {
+                ImGui::EndChild();
+                ImGui::PopStyleVar();
+                ImGui::EndTabItem();
+            };
+
+            if (tab("Graphics")) {
+                ImGui::SeparatorText("Display");
+                int mode = int(s.display_mode);
+                if (ImGui::Combo("Mode", &mode, "Fullscreen\0Borderless\0Windowed\0")) {
+                    s.display_mode = app::DisplayMode(mode);
+                    app::ApplyDisplay();
+                }
+
+                const std::vector<app::Mode>& modes = Modes();
+                std::string res = "Desktop";
+                int res_idx = 0;
+                for (size_t i = 0; i < modes.size(); i++) {
+                    res += '\0';
+                    res += std::to_string(modes[i].width) + "x" + std::to_string(modes[i].height);
+                    if (modes[i].width == s.width && modes[i].height == s.height) res_idx = int(i) + 1;
+                }
+                res += '\0';
+                if (ImGui::Combo("Resolution", &res_idx, res.c_str())) {
+                    if (res_idx == 0) s.width = s.height = 0;
+                    else s.width = modes[res_idx - 1].width, s.height = modes[res_idx - 1].height;
+                    app::ApplyDisplay();
+                }
+                // the camera follows the setting live; only the TV type the console reports waits for a restart
+                const char* aspects[] = {"auto", "4:3", "16:10", "16:9", "21:9", "32:9"};
+                constexpr int kAspects = 6;
+                int aspect = -1;
+                for (int i = 0; i < kAspects; i++)
+                    if (s.aspect == aspects[i]) aspect = i;
+                std::string items;
+                for (int i = 0; i < kAspects; i++) items += std::string(aspects[i]) + '\0';
+                if (aspect < 0) items += s.aspect + '\0', aspect = kAspects;  // a custom W:H from settings.toml
+                items += '\0';
+                if (ImGui::Combo("Aspect", &aspect, items.c_str()) && aspect < kAspects) s.aspect = aspects[aspect];
+
+                {
+                    const std::vector<std::string>& adapters = gpu::Adapters();
+                    if (adapters.size() > 1 || !s.gpu.empty()) {
+                        if (ImGui::BeginCombo("Graphics adapter", s.gpu.empty() ? "Automatic" : s.gpu.c_str())) {
+                            if (ImGui::Selectable("Automatic", s.gpu.empty())) s.gpu.clear();
+                            for (const std::string& a : adapters)
+                                if (ImGui::Selectable(a.c_str(), a == s.gpu)) s.gpu = a;
+                            ImGui::EndCombo();
+                        }
+                        Hint("Starts from the next launch. Automatic picks a discrete GPU first.");
+                    }
+                }
+
+                ImGui::SeparatorText("Quality");
+                Slider("Render %", &s.render_percent, 25, 400, app::Settings{}.render_percent);
+                ImGui::Checkbox("V-Sync", &s.vsync);
+
+                constexpr uint32_t kRates[] = {30, 60, 120, 180, 240};
+                int rate = 0;
+                for (int i = 0; i < 5; i++)
+                    if (kRates[i] == display::g_frame_rate) rate = i;
+                if (ImGui::Combo("Frame rate", &rate, "30 (original)\0 60\0 120\0 180\0 240\0"))
+                    display::SetFrameRate(kRates[rate]);
+
+                constexpr uint32_t kAniso[] = {0, 2, 4, 8, 16};
+                int aniso = 0;
+                for (int i = 0; i < 5; i++)
+                    if (kAniso[i] == s.aniso) aniso = i;
+                if (ImGui::Combo("Anisotropic", &aniso, "Game default\0 2x\0 4x\0 8x\0 16x\0"))
+                    s.aniso = kAniso[aniso];
+
+                constexpr uint32_t kMsaa[] = {1, 2, 4, 8};
+                int msaa = 0;
+                for (int i = 0; i < 4; i++)
+                    if (kMsaa[i] == s.msaa) msaa = i;
+                if (ImGui::Combo("MSAA", &msaa, "Off\0 2x\0 4x\0 8x\0")) s.msaa = kMsaa[msaa];
+
+                ImGui::SeparatorText("Post-processing");
+                ImGui::Checkbox("Vignette", &vignette::g_on);
+                Hint("The game's darkened screen edges. The red flash when you're hurt stays either way.", true);
+                ImGui::Checkbox("SMAA", &s.smaa);
+                Slider("Film grain %", &s.film_grain, 0, 100, app::Settings{}.film_grain);
+                Slider("Chromatic aberration %", &s.chromatic_aberration, 0, 100, app::Settings{}.chromatic_aberration);
+                Slider("Ambient occlusion %", &s.ambient_occlusion, 0, 100, app::Settings{}.ambient_occlusion);
+                if (s.ambient_occlusion)
+                    Slider("Ambient occlusion reach", &s.ambient_occlusion_radius, 5, 200,
+                           app::Settings{}.ambient_occlusion_radius);
+                end_tab();
+            }
+
+            if (tab("Enhancements")) {
+                ImGui::SeparatorText("Lighting");
+                ImGui::Checkbox("Per-pixel lighting", &lighting::g_per_pixel);
+                Hint("Smoother light and shadows on characters and objects.", true);
+
+                ImGui::SeparatorText("Fur");
+                ImGui::Checkbox("Fur shading", &fur::g_shading);
+                Hint("Softer, more natural-looking fur.", true);
+                ImGui::Checkbox("Full distant fur", &fur::g_distant);
+                Hint("Fur stays thick far away instead of thinning out.", true);
+
+                ImGui::SeparatorText("Characters");
+                ImGui::Checkbox("Force max character LoD", &characters::g_max_lod);
+                Hint("Players and bots keep their full model and smooth animation however far away.", true);
+
+                ImGui::SeparatorText("Grass");
+                ImGui::Checkbox("Wind on distant grass", &grass::g_wind);
+                Hint("Faraway grass sways in the wind too.", true);
+                ImGui::Checkbox("Force max grass LoD", &grass::g_max_lod);
+                Hint("Faraway grass stays as thick as nearby grass instead of thinning out.", true);
+                ImGui::Checkbox("Fade distant grass", &grass::g_fade);
+                Hint("Faraway grass fades away as on the console. Off: it stays solid, however far.", true);
+
+                ImGui::SeparatorText("Water and reflections");
+                ImGui::Checkbox("Dynamic water", &water::g_dynamic);
+                Hint("Water ripples and makes waves as things move through it.", true);
+                ImGui::Checkbox("Floor depth of field", &reflection::g_floor_depth);
+                Hint("Fixes the blur on shiny, reflective floors.", true);
+
+                ImGui::SeparatorText("Gameplay");
+                ImGui::Checkbox("Skippable cutscenes", &cutscenes::g_skippable);
+                Hint("Press LT to skip any cutscene, even ones you haven't seen.", true);
+                ImGui::Checkbox("Rope physics", &rope::g_physics);
+                Hint("Ropes swing realistically when Conker hangs on them.", true);
+                ImGui::Checkbox("10x damage (all of Conker's attacks)", &gameplay::g_bat_10x_damage);
+                Hint("Everything Conker hits takes 10x damage: the baseball bat, his other melee hits, and his guns and explosives. Story mode only.", true);
+                ImGui::Checkbox("First-Person POV Mode", &fpv::g_allow_toggle);
+                Hint("Press LT or Q to toggle between 3rd-person and a playable First-Person POV with full movement, jumping, and attacks. Story mode only: multiplayer and the pub menus keep the normal camera and LT.", true);
+                Slider("First-person look speed %", &fpv::g_look_speed, 50, 200, 120);
+                end_tab();
+            }
+
+            if (tab("Audio")) {
+                Slider("Volume %", &s.volume, 0, 100, app::Settings{}.volume);
+                Slider("Cutscene volume +dB", &cutscenes::g_volume_db, 0, 12, 0);
+                Hint("Cutscenes play quieter than the rest of the game: this raises them while one plays.", true);
+                {
+                    static std::vector<audio::Device> devices;
+                    if (devices.empty() || ImGui::IsWindowAppearing()) devices = audio::Devices();
+                    std::string current = "System default";
+                    for (const audio::Device& d : devices)
+                        if (d.id == s.audio_device) current = d.name;
+                    if (!s.audio_device.empty() && current == "System default") current += " (selected device missing)";
+                    if (ImGui::BeginCombo("Output device", current.c_str())) {
+                        if (ImGui::Selectable("System default", s.audio_device.empty())) {
+                            s.audio_device.clear();
+                            audio::SelectDevice(s.audio_device);
+                        }
+                        for (const audio::Device& d : devices)
+                            if (ImGui::Selectable(d.name.c_str(), d.id == s.audio_device)) {
+                                s.audio_device = d.id;
+                                audio::SelectDevice(s.audio_device);
+                            }
+                        ImGui::EndCombo();
+                    }
+                    // the output's channels: a change reopens it on the same device
+                    static const char* kSpeakers[] = {"auto", "stereo", "5.1"};
+                    int at = 0;
+                    for (int i = 0; i < 3; i++)
+                        if (s.speakers == kSpeakers[i]) at = i;
+                    if (ImGui::Combo("Speakers", &at, "Auto\0Stereo\0" "5.1 surround\0")) {
+                        s.speakers = kSpeakers[at];
+                        audio::SelectDevice(s.audio_device);
+                    }
+                    Hint("Auto: 5.1 when the output device is set up for 5.1 or more (surround speakers, or a sound card "
+                         "or headset that turns 5.1 into positional headphone sound), else stereo. Stereo always folds "
+                         "the mix down; 5.1 always sends six channels.",
+                         true);
+                }
+                ImGui::Checkbox("Mute in background", &s.mute_in_background);
+                Hint("No sound while you are in another window.", true);
+                ImGui::Checkbox("Menu sounds", &s.menu_sounds);
+                Hint("The sounds of changing tabs and settings and of moving around this menu with the keyboard or a pad.", true);
+                end_tab();
+            }
+
+            if (tab("Controls")) {
+                // whose controls: a list, not a second row of tabs, so the pad's cursor goes straight down the page
+                std::string players;
+                for (int p = 0; p < input::kPorts; p++) players += "Player " + std::to_string(p + 1) + '\0';
+                ImGui::Combo("Player", &g_player_now, players.c_str());
+                const int p = g_player_now;
+                ImGui::PushID(p);
+                DrawDevices(p);
+                DrawController(p);
+                // the devices are the player's in both; the mouse settings and keys below are the set's
+                // picked here
+                ImGui::SeparatorText("Controls for");
+                ImGui::RadioButton("Single player", &g_controls_mode, keyboard::kSinglePlayer);
+                ImGui::SameLine();
+                ImGui::RadioButton("Multiplayer matches", &g_controls_mode, keyboard::kMultiplayer);
+                Hint(keyboard::ActiveMode() == keyboard::kMultiplayer ? "In a match: multiplayer's are in use."
+                                                                      : "Single player's are in use now.");
+                const int mode = g_controls_mode;
+                if (mode == keyboard::kMultiplayer && ImGui::Button("Copy single player's keys and mouse")) {
+                    keyboard::CopyToMultiplayer(p);
+                    g_rebind = -1;
+                }
+                DrawMouse(mode, p);
+                DrawKeys(mode, p);
+                keys_shown = true;
+                ImGui::PopID();
+                end_tab();
+            }
+
+            if (tab("Multiplayer")) {
+                ImGui::SeparatorText("Online play");
+                // edited in a copy and set as the field is left or Enter pressed: system link resolves the address
+                // each time it changes (xnet.cpp JoinAddress), and a half typed name is a DNS lookup
+                static char host[256];
+                if (ImGui::IsWindowAppearing()) std::snprintf(host, sizeof host, "%s", s.join_ip.c_str());
+                ImGui::InputTextWithHint("Host address", "empty to host, or for the LAN", host, sizeof host);
+                if (ImGui::IsItemDeactivatedAfterEdit()) s.join_ip = host;
+                if (!app::JoinArg().empty()) ImGui::Text("This copy joins %s (--join)", app::JoinArg().c_str());
+                Hints({"Empty to host, or to find games on this network (hosts on port 3074).",
+                       "Past the LAN: the host's public IP or name.",
+                       "Another copy on this PC: 127.0.0.1.",
+                       "Add :port if the host's port isn't 3074."});
+                int port = int(s.system_link_port);
+                ImGui::BeginDisabled(app::PortArg() != 0);
+                if (ImGui::InputInt("Online play port", &port, 0, 0)) s.system_link_port = uint32_t(std::clamp(port, 1, 65535));
+                ImGui::EndDisabled();
+                if (app::PortArg()) ImGui::Text("This copy uses %d (--port)", app::PortArg());
+                Hints({"UDP, 3074 as on the console.",
+                       "Hosting for players past the LAN: forward it on your router.",
+                       "Each extra copy on this PC needs its own: launch it with --port N.",
+                       "A change starts from the next launch."});
+                static std::string lan;
+                static uint16_t in_use = 0;
+                static int error = 0;
+                if (lan.empty() || ImGui::IsWindowAppearing())
+                    lan = xnet::LocalAddress(), in_use = xnet::Port(), error = xnet::PortError();
+                ImGui::SeparatorText("This PC");
+                ImGui::Text("LAN IP: %s", lan.c_str());
+                if (!in_use) ImGui::Text("Port: not open yet (it opens with Online Play)");
+                else if (!error) ImGui::Text("Port: UDP %u", in_use);
+                else ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "Port: UDP %u couldn't be opened (%s)", in_use,
+                                        error == 10048 ? "another program or copy has it" : "blocked");
+                end_tab();
+            }
+
+            if (tab("Debug")) {
+                ImGui::SeparatorText("FPS");
+                ImGui::Checkbox("Overlay", &g_fps_overlay);
+                ImGui::SameLine();
+                ImGui::Checkbox("Window title", &g_fps_title);
+                DrawWarp();
+                end_tab();
+            }
+            if (tab("Quit")) {
+                ImGui::TextUnformatted("Quit the game? Progress since the last save is lost.");
+                const auto shade = [](float f) { return ImVec4(kDanger.x * f, kDanger.y * f, kDanger.z * f, 1.0f); };
+                ImGui::PushStyleColor(ImGuiCol_Button, shade(0.75f));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kDanger);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, shade(0.6f));
+                if (ImGui::Button("Quit game")) app::Quit();  // the tab is the prompt: no second one
+                ImGui::PopStyleColor(3);
+                end_tab();
+            }
+            {
+                // ImGui rounds a tab's top corners alone, so its backgrounds are clear and the pills are ours, over the
+                // tabs: their labels again
+                if (pending >= 0) shown = pending;
+                // a hover that was there as the selection changed (a bumper, a click) is not shown until the mouse moves:
+                // it would sit beside the new selection as a second highlight
+                static int last_shown = -1;
+                static ImVec2 anchor;
+                static bool hush = true;
+                const ImVec2 mouse = ImGui::GetIO().MousePos;
+                if (shown != last_shown) last_shown = shown, anchor = mouse, hush = true;
+                else if (hush && (mouse.x != anchor.x || mouse.y != anchor.y)) hush = false;
+                const ImGuiStyle& st = ImGui::GetStyle();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                for (int i = 0; i < index; i++) {
+                    const Pill& p = pills[i];
+                    if (i != shown && !(p.hot && !hush)) continue;
+                    const bool danger = i == kQuitTab;  // Quit is red, not the accent
+                    ImVec4 fill = danger ? kDanger : st.Colors[ImGuiCol_CheckMark];
+                    fill.w = i == shown ? 0.80f : 0.0f;
+                    if (i != shown) fill = danger ? ImVec4(kDanger.x, kDanger.y, kDanger.z, 0.16f) : ImVec4(1.0f, 1.0f, 1.0f, 0.07f);
+                    dl->AddRectFilled(p.lo, p.hi, ImGui::GetColorU32(fill), st.TabRounding);
+                    const ImVec2 size = ImGui::CalcTextSize(p.name);
+                    dl->AddText(ImVec2(std::round((p.lo.x + p.hi.x - size.x) * 0.5f), std::round((p.lo.y + p.hi.y - size.y) * 0.5f)),
+                                ImGui::GetColorU32(i == kQuitTab && i != shown ? kDanger : st.Colors[ImGuiCol_Text]), p.name);
+                }
+            }
+            ImGui::EndTabBar();
+
+            // Close at the tab row's far right, flat like the tabs and rounded all round. B is the pad's way out: the
+            // pad's cursor never lands on it
+            const ImVec2 after = ImGui::GetCursorPos();
+            const ImGuiStyle& st = ImGui::GetStyle();
+            const float width = ImGui::CalcTextSize("Close").x + st.FramePadding.x * 2.0f;
+            ImGui::SetCursorPos(ImVec2(after.x + ImGui::GetContentRegionAvail().x - width, row_y));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.07f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(1.0f, 1.0f, 1.0f, 0.12f));
+            ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+            if (ImGui::Button("Close")) Close();
+            ImGui::PopItemFlag();
+            ImGui::PopStyleColor(3);
+            ImGui::SetCursorPos(after);
+        }
+        if (!keys_shown) g_rebind = -1;  // leaving the Controls tab cancels a rebind
+
+        ImGui::Separator();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("Stick or d-pad move, LB / RB turn the tabs, A select, B back. F1 or Start + Back open and close this menu. "
+                            "Changes are saved automatically.");
+        ImGui::PopStyleVar(2);
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    Cues(opened_before, settings_changed);
+    g_tab_arrived = false;
+    if (!keep_open) Close();  // the window's X
+}
+
+bool Message(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
+    switch (msg) {
+        case app::kMsgKeyDown:
+            // not on auto repeat; the menu window and the game both take the key, the menu only when open
+            // Escape cancels a rebind waiting for its key instead (PollRebind)
+            // F1 opens and shuts the menu; Esc shuts it or the prompt, and otherwise is the game's Start (EscStart)
+            if ((wp == kEscape || wp == kF1) && !(lp & (1 << 30)) && !(wp == kEscape && g_rebinding.load())) {
+                if (wp == kF1) {
+                    if (kLauncherSettings) break;
+                    g_quit.store(false);
+                    g_owner.store(-1);
+                    SetOpen(!g_open.load());
+                } else if (g_open.load() || g_quit.load() || g_info.load()) {
+                    g_esc_swallow.store(true);
+                    g_quit.store(false);
+                    SetInfo(false);
+                    SetOpen(false);
+                } else {
+                    break;
+                }
+                mouse::Refresh(hwnd);  // the cursor is free while the menu is up
+                if (result) *result = 0;
+                return true;
+            }
+            break;
+        case kFpsTitle: {
+            wchar_t title[256];
+            const int instance = app::Instance();
+            if (g_fps_title) {
+                if (instance)
+                    swprintf(title, 256, L"%ls [%d] | %.0f FPS", app::kGame.title, instance, g_fps.load());
+                else
+                    swprintf(title, 256, L"%ls | %.0f FPS", app::kGame.title, g_fps.load());
+            } else if (instance) {
+                swprintf(title, 256, L"%ls [%d]", app::kGame.title, instance);
+            } else {
+                swprintf(title, 256, L"%ls", app::kGame.title);
+            }
+            app::SetTitle(title);
+            if (result) *result = 0;
+            return true;
+        }
+        default:
+            break;
+    }
+    mouse::Message(hwnd, msg, wp, lp);
+    return false;
+}
+
+bool Open() { return g_open.load() || g_quit.load() || g_info.load(); }
+
+void Show(Tab tab, int port) {
+    if (kLauncherSettings) {  // no menu to open: say where the settings are instead
+        if (g_quit.load() || g_info.load()) return;
+        g_owner.store(port);
+        SetInfo(true);
+        app::Post(mouse::kRefresh);
+        return;
+    }
+    if (tab == Tab::Controls) g_tab_target.store(kControlsTab);
+    else if (tab == Tab::Multiplayer) g_tab_target.store(kMultiplayerTab);
+    g_quit.store(false);
+    g_owner.store(port);
+    SetOpen(true);
+    app::Post(mouse::kRefresh);  // the window thread lets the cursor go, as Message does
+}
+
+int Owner() { return g_owner.load(); }
+
+void ShowQuit() {
+    if (g_open.load()) return;
+    SetQuit(true);
+    app::Post(mouse::kRefresh);
+}
+
+// the game's pad, per port: the menu held it neutral since the game last polled; the buttons (bits 0-15) and analog
+// buttons (16-23) that were held as it shut, until each is let go
+bool g_muzzled[input::kPorts] = {};
+uint32_t g_stuck[input::kPorts] = {};
+
+uint32_t Pressed(const input::Pad& pad) {
+    uint32_t bits = pad.buttons;
+    for (int i = 0; i < 8; i++)
+        if (pad.analog[i] > 0x40) bits |= 1u << (16 + i);
+    return bits;
+}
+
+void Muzzle(int port) {
+    if (port >= 0 && port < input::kPorts) g_muzzled[port] = true;
+}
+
+void Unmuzzle(int port, input::Pad& pad) {
+    if (port < 0 || port >= input::kPorts) return;
+    const uint32_t held = Pressed(pad);
+    if (g_muzzled[port]) g_muzzled[port] = false, g_stuck[port] = held;
+    g_stuck[port] &= held;
+    if (!g_stuck[port]) return;
+    pad.buttons &= uint16_t(~g_stuck[port]);
+    for (int i = 0; i < 8; i++)
+        if (g_stuck[port] & (1u << (16 + i))) pad.analog[i] = 0;
+}
+
+bool EscStart() {
+    if (!app::KeyDown(kEscape)) {
+        g_esc_swallow.store(false);
+        return false;
+    }
+    return !g_esc_swallow.load() && !Open();
+}
+
+}  // namespace ui
+
+#else  // no ImGui here (the headless harness): the menu and the hook do nothing
+
+namespace ui {
+
+bool g_fps_overlay = false;
+bool g_fps_title = true;
+
+void Draw(double) {}
+
+bool Message(void*, uint32_t, uintptr_t, intptr_t, intptr_t*) { return false; }
+
+bool Open() { return false; }
+
+void Show(Tab, int) {}
+
+int Owner() { return -1; }
+
+void ShowQuit() {}
+
+bool EscStart() { return false; }
+
+void Muzzle(int) {}
+
+void Unmuzzle(int, input::Pad&) {}
+
+}  // namespace ui
+
+#endif

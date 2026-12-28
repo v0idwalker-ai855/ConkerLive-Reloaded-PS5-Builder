@@ -1,0 +1,87 @@
+Español
+Gráficos
+Controles
+Cámara
+General
+Resolución interna
+Filtro anisotrópico
+Nitidez
+Brillo
+Contraste
+Saturación
+Sensibilidad de cámara
+Invertir cámara arriba/abajo
+Invertir cámara izquierda/derecha
+Zona muerta del stick
+Vibración
+Volumen
+Idioma del menú
+Mostrar esta pantalla al iniciar el juego
+Botones que abren este menú
+Restaurar valores
+Sí
+No
+Arriba
+Abajo
+Izquierda
+Derecha
+Cruz
+Círculo
+Cuadrado
+Triángulo
+Tu propio disco de Xbox, nativo en PS5
+Archivos
+Ajustes
+Crear
+Tutorial
+Imagen del disco (.iso)
+Suelta aquí tu .iso o haz clic para elegirlo
+Carpeta de destino
+Elegir
+Idioma del juego
+Mostrar la pantalla de ajustes al iniciar el juego
+CREAR CARPETA PARA PS5
+CANCELAR
+Trabajando…
+Tu carpeta para PS5 está lista
+La creación se detuvo
+Abrir carpeta
+Elige primero tu .iso
+Elige primero la carpeta de destino
+Consigue tu propio disco de Conker: Live & Reloaded para Xbox (Europa) y vuélcalo a un archivo .iso.
+Elige el .iso y una carpeta de destino, ajusta las opciones y pulsa Crear carpeta para PS5.
+En la PS5, activa tu entorno homebrew y abre un servidor FTP y ShadowMountPlus.
+Copia la carpeta PPSA91989 completa a /data/homebrew/ de la PS5 con un programa FTP.
+Móntala con ShadowMountPlus. El juego aparece en la pantalla de inicio.
+Primero se abre la pantalla de ajustes. Durante la partida, mantén L3 + R3 para abrirla de nuevo.
+Proyecto de fans no oficial, sin relación con Microsoft, Rare ni Sony. No incluye archivos del juego: necesitas tu propia copia.
+Comprobando el disco
+Traduciendo el código del juego
+Compilando para PS5
+Enlazando y firmando
+Copiando archivos
+Esa carpeta ya tiene PPSA91989. Elige otra o muévela.
+Este no es el disco compatible. Debe ser Conker: Live & Reloaded para Xbox, Europa.
+No se pudieron escribir los archivos. ¿Hay espacio libre suficiente?
+Imagen de portada (opcional)
+Tu propia imagen para la pantalla de inicio de la PS5. Si no eliges, se usa la del proyecto.
+Siguiente
+Atrás
+Portada
+Música (opcional)
+Música
+Calidad
+Rendimiento
+Equilibrado
+Calidad
+Ultra
+Personalizado
+Imagen
+Relación de aspecto
+Fluidez constante
+La resolución del 3D baja sola en las escenas pesadas y vuelve a subir después.
+Imágenes por segundo
+MSAA
+SMAA
+Cuadrado golpea directamente
+La de la PS5
