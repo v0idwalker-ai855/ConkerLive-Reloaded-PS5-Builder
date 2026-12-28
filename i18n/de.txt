@@ -1,0 +1,87 @@
+Deutsch
+Grafik
+Steuerung
+Kamera
+Allgemein
+Interne Auflösung
+Anisotroper Filter
+Schärfe
+Helligkeit
+Kontrast
+Sättigung
+Kameraempfindlichkeit
+Kamera oben/unten umkehren
+Kamera links/rechts umkehren
+Totzone des Sticks
+Vibration
+Lautstärke
+Menüsprache
+Diesen Bildschirm beim Spielstart zeigen
+Tasten, die dieses Menü öffnen
+Standardwerte
+Ein
+Aus
+Oben
+Unten
+Links
+Rechts
+Kreuz
+Kreis
+Quadrat
+Dreieck
+Deine eigene Xbox-Disc, nativ auf der PS5
+Dateien
+Einstellungen
+Erstellen
+Anleitung
+Disc-Abbild (.iso)
+.iso hier ablegen oder zum Auswählen klicken
+Zielordner
+Wählen
+Spielsprache
+Einstellungen beim Spielstart zeigen
+PS5-ORDNER ERSTELLEN
+ABBRECHEN
+In Arbeit…
+Dein PS5-Ordner ist fertig
+Die Erstellung wurde angehalten
+Ordner öffnen
+Wähle zuerst deine .iso
+Wähle zuerst den Zielordner
+Nimm deine eigene Disc von Conker: Live & Reloaded für Xbox (Europa) und lies sie als .iso-Datei aus.
+Wähle die .iso und einen Zielordner, stelle alles ein und drücke PS5-Ordner erstellen.
+Starte auf der PS5 deine Homebrew-Umgebung sowie einen FTP-Server und ShadowMountPlus.
+Kopiere den ganzen Ordner PPSA91989 mit einem FTP-Programm nach /data/homebrew/ auf der PS5.
+Binde ihn mit ShadowMountPlus ein. Das Spiel erscheint auf dem Startbildschirm.
+Zuerst öffnen sich die Einstellungen. Halte im Spiel L3 + R3, um sie erneut zu öffnen.
+Inoffizielles Fanprojekt ohne Verbindung zu Microsoft, Rare oder Sony. Keine Spieldateien enthalten: Du brauchst deine eigene Kopie.
+Disc wird geprüft
+Spielcode wird übersetzt
+Kompilieren für PS5
+Verknüpfen und signieren
+Dateien werden kopiert
+Dieser Ordner enthält bereits PPSA91989. Wähle einen anderen oder verschiebe ihn.
+Diese Disc wird nicht unterstützt. Nötig ist Conker: Live & Reloaded für Xbox, Europa.
+Die Dateien konnten nicht geschrieben werden. Ist genug Speicher frei?
+Titelbild (optional)
+Dein eigenes Bild für den Startbildschirm der PS5. Ohne Auswahl gilt das Bild des Projekts.
+Weiter
+Zurück
+Titelbild
+Musik (optional)
+Musik
+Qualität
+Leistung
+Ausgewogen
+Qualität
+Ultra
+Eigene
+Bild
+Seitenverhältnis
+Gleichmäßige Bildrate
+Die 3D-Auflösung sinkt in schweren Szenen von selbst und steigt danach wieder.
+Bilder pro Sekunde
+MSAA
+SMAA
+Quadrat schlägt sofort zu
+Wie die PS5

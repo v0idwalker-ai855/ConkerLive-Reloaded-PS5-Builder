@@ -1,0 +1,87 @@
+English
+Graphics
+Controls
+Camera
+General
+Internal resolution
+Anisotropic filter
+Sharpening
+Brightness
+Contrast
+Saturation
+Camera sensitivity
+Invert camera up/down
+Invert camera left/right
+Stick dead zone
+Vibration
+Volume
+Menu language
+Show this screen when the game starts
+Buttons that open this menu
+Restore defaults
+On
+Off
+Up
+Down
+Left
+Right
+Cross
+Circle
+Square
+Triangle
+Your own Xbox disc, native on PS5
+Files
+Settings
+Build
+Tutorial
+Disc image (.iso)
+Drop your .iso here or click to choose it
+Output folder
+Browse
+Game language
+Show the settings screen when the game starts
+CREATE PS5 FOLDER
+CANCEL
+Working…
+Your PS5 folder is ready
+The build stopped
+Open folder
+Choose your .iso first
+Choose the output folder first
+Get your own Conker: Live & Reloaded disc for Xbox (Europe) and dump it to an .iso file.
+Choose the .iso and an output folder, pick your settings and press Create PS5 folder.
+On the PS5, run your homebrew setup and open an FTP server and ShadowMountPlus.
+Copy the whole PPSA91989 folder to /data/homebrew/ on the PS5 with an FTP program.
+Mount it with ShadowMountPlus. The game appears on the home screen.
+The settings screen opens first. While playing, hold L3 + R3 to open it again.
+Unofficial fan project, not affiliated with Microsoft, Rare or Sony. No game files are included: you need your own copy.
+Checking the disc
+Translating the game code
+Compiling for PS5
+Linking and signing
+Copying files
+This folder already has PPSA91989. Choose another one or move it.
+This is not the supported disc. It has to be Conker: Live & Reloaded for Xbox, Europe.
+The files could not be written. Is there enough free space?
+Cover image (optional)
+Your own picture for the PS5 home screen. Without one, the project's art is used.
+Next
+Back
+Cover
+Music (optional)
+Music
+Quality
+Performance
+Balanced
+Quality
+Ultra
+Custom
+Picture
+Aspect ratio
+Steady frame rate
+The 3D resolution goes down by itself in heavy scenes, and up again after them.
+Frames per second
+MSAA
+SMAA
+Square hits straight away
+As the PS5

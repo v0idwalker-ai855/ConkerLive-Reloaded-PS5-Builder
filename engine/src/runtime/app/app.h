@@ -1,0 +1,197 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace input {
+struct Pad;
+}
+
+// the host side: window, settings
+namespace app {
+
+enum class DisplayMode : uint32_t { Fullscreen, Borderless, Windowed };
+
+struct Settings {
+    DisplayMode display_mode = DisplayMode::Borderless;
+    uint32_t width = 0, height = 0;  // 0 is the desktop mode
+    uint32_t render_percent = 100;   // of the output height
+    uint32_t fps_cap = 60;           // 0 unlimited
+    bool vsync = true;
+    // pictures shown per frame the title presents: 1 (off), or 2 to 4, the ones between made from the frames around
+    // them; the title sets it (Conker from its frame rate), it isn't saved
+    uint32_t frame_generation = 1;
+    uint32_t aniso = 0;              // 0 as the game asks
+    uint32_t msaa = 1;               // samples per pixel of the frame-sized targets: 1 (off), 2, 4 or 8
+    // effects over the 3D picture, before the title's 2D draws: SMAA, then film grain and chromatic aberration in %
+    bool smaa = false;
+    uint32_t film_grain = 0;
+    uint32_t chromatic_aberration = 0;
+    // ambient occlusion from the depth buffer, first: its strength in % (0 off) and its reach in the title's units
+    uint32_t ambient_occlusion = 0;
+    uint32_t ambient_occlusion_radius = 30;
+    uint32_t volume = 100;           // the game's sound in %, the mixer's output scaled by its square
+    std::string audio_device;         // an audio::Device id, "" the system default
+    // the output's speakers: "auto" (5.1 when the device has six channels or more, else stereo), "stereo" or "5.1"
+    std::string speakers = "auto";
+    bool menu_sounds = true;          // the settings menu's sounds (audio::Play)
+    bool mute_in_background = false;  // silent while the game window lacks the focus (Background)
+    bool shader_warmup = true;       // make the shaders shaders.rec lists while the title boots
+    std::string gpu;                  // the name of the graphics adapter to draw with, "" the best there is (read at launch)
+    std::string renderer = "vulkan";  // which gpu::Backend draws, read at launch (gpu/backend.cpp)
+    std::string aspect = "auto";     // "W:H" ("4:3", "16:9", "21:9", ...), or "auto": the output's own shape
+    // the console's language, which the title reads as it boots: english, japanese, german, french, spanish or italian
+    std::string language = "english";
+    std::string join_ip;              // host[:port]: a system link host past the LAN (or on this PC) the search also asks
+    uint32_t system_link_port = 3074;  // the UDP port system link binds, read as the network starts
+    // an online room's key, from the launcher's room code (0 none: system link as before); read as the network starts
+    uint32_t system_link_key = 0;
+};
+
+Settings& Get();
+void Load();
+void Save();
+// Save, when the settings differ from what the file had at Load or last Save; true when it wrote
+bool SaveChanged();
+std::string SettingsText();  // the settings as Save writes them
+void LogSystem();  // the machine, at a run's start
+void InstallCrashHandler();          // crash.cpp: unhandled exceptions, aborts and terminate write a report to the log
+void ApplyDisplay();  // any thread
+// F11 and Alt+Enter: windowed, or back to the fullscreen or borderless it was in last; any thread
+void ToggleWindowed();
+struct Mode {
+    uint32_t width, height;
+};
+Mode Desktop();
+Mode Output();
+float RenderScale(uint32_t guest_height);
+// the display shape the aspect setting asks for, width over height: with "auto" the output's own
+float Aspect();
+// the display is 3:2 or wider: the console reports a widescreen TV and the frame is shown 16:9, else 4:3 as on a 4:3 TV
+bool Widescreen();
+// the language setting as the console's XC_LANGUAGE: 1 English, 2 Japanese, 3 German, 4 French, 5 Spanish, 6 Italian
+// (English for any other name)
+uint32_t Language();
+// the shape of the frame the title draws, which the window letterboxes: GameInfo::aspect's for a title patched to
+// draw any, else 16:9 on a widescreen TV and 4:3 on a 4:3 one
+float FrameAspect();
+
+std::filesystem::path ExeDir();
+// where the game writes (paths.cpp), each folder made: the platform's for the user (%APPDATA% and %LOCALAPPDATA%, the
+// XDG folders elsewhere), or ExeDir with a portable.txt beside the exe
+std::filesystem::path ConfigDir();  // the settings file
+std::filesystem::path DataDir();    // the hard disk: saves
+std::filesystem::path StateDir();   // logs, crash dumps, captures
+std::filesystem::path CacheDir();   // shaders.rec and shader_programs.bin
+// at launch, after the log is open: a settings file, hard disks and shader records left beside the exe by an older
+// build go to their folders above, when those have none yet
+void MoveOldData();
+// the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
+// image (.iso), which it mounts as D:; false after telling the player what is missing
+struct GameFiles {
+    std::filesystem::path dir;
+    std::vector<uint8_t> xbe;
+};
+bool FindGame(GameFiles& game);
+int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
+int PortArg();   // --port N on the command line, 0 without: this copy's system link port, over the setting
+const std::string& JoinArg();  // --join host[:port] on the command line, "" without: over the join_ip setting
+void* Window();  // HWND on Windows, SDL_Window elsewhere
+
+// The platform's window as the game's hooks see it, the same on Windows and on the SDL window elsewhere.
+// GameInfo::message's numbers are Win32's; the SDL window sends these the Win32 way too: kMsgKeyDown with the
+// virtual-key code in wp and bit 30 of lp set on auto repeat, kMsgMouseWheel as WM_MOUSEWHEEL, kMsgActivate with LOWORD(wp) 0 when the window loses
+// the focus, kMsgSize and kMsgMove without arguments, and messages Post sent.
+enum : uint32_t {
+    kMsgMove = 0x0003,
+    kMsgSize = 0x0005,
+    kMsgActivate = 0x0006,
+    kMsgKeyDown = 0x0100,
+    kMsgMouseWheel = 0x020A,  // the signed turn in HIWORD(wp), 120 a notch, away from the player positive
+    kMsgApp = 0x8000,                  // WM_APP: a game's own from here
+    // raw relative motion: int32 dx in wp's low half and dy in its high half (MotionWp), the mouse's input::Device id
+    // in lp; on the SDL window only while HoldMouse holds it
+    kMsgMouseMotion = kMsgApp + 0x3F,
+};
+inline uintptr_t MotionWp(int32_t dx, int32_t dy) { return uintptr_t(uint32_t(dx)) | uintptr_t(uint32_t(dy)) << 32; }
+// a key or mouse button held, by Windows virtual-key code (the codes settings.toml's key names stand for); any thread
+bool KeyDown(int vk);
+// the cursor in the game window's client area, in its own units (w by h the area); false without a window or when the
+// cursor is outside it; any thread
+bool Cursor(float& x, float& y, float& w, float& h);
+void Post(uint32_t msg);                    // any thread: msg to GameInfo::message on the window thread
+void Quit();                                // any thread: closes the window, as its X does
+void SetTitle(const std::wstring& title);   // window thread
+bool Focused();                             // window thread: the game window has the keyboard
+bool Background();                          // any thread: the game window lost the focus, as of its last message
+void HoldMouse(bool hold);                  // window thread, SDL only: the cursor hidden, motion as kMsgMouseMotion
+// a message box over the game; ask: Yes and No, true for Yes
+bool Alert(const std::wstring& text, bool ask = false);
+// the display's modes, de-duplicated by size, largest first
+std::vector<Mode> DisplayModes();
+
+#ifndef _WIN32
+// the SDL window for the Vulkan renderer: the instance extensions it needs, its surface (VkInstance, VkSurfaceKHR*),
+// its size in pixels, and ImGui's platform frame; any thread
+std::vector<const char*> VulkanExtensions();
+bool VulkanSurface(void* instance, void* surface);
+void PixelSize(uint32_t& w, uint32_t& h);
+void UiNewFrame();
+#endif
+// boot splash: GameInfo::splash .bmp or .png beside the exe, up before the game window
+bool OpenSplash();        // window thread, at launch; false without one, and the game window opens at once
+void SplashFirstFrame();  // the game's first Swap: waits out the splash's minimum, then opens the game window
+void CloseSplash();       // window thread
+void OpenGameWindow(bool apply = true);  // any thread but the window thread's; returns once the window is up
+// relaunched: the previous instance keeps its window up until this one has shown its first frames (handover.cpp)
+bool StartHandover();   // window thread, at launch; true: the game window starts hidden
+bool HandingOver();
+void FinishHandover();  // any thread but the window thread's: opens the game window, lets the old instance go
+
+// held around ImGui: the window thread's messages and the renderer's frame
+std::recursive_mutex& UiLock();
+// the overlay's font (ui_font.cpp), sized to the window's height
+void UiFont();        // after ImGui::CreateContext
+void UiFontResize();  // each frame before ImGui's, UiLock held
+
+// what the game repo defines once
+struct Option {  // a setting in the settings file, flag or value
+    const char* key;
+    bool* flag;
+    uint32_t* value;
+};
+struct GameInfo {
+    const wchar_t* title;        // window and splash
+    const wchar_t* short_title;  // message boxes
+    const wchar_t* name;         // window classes, crash dumps, handover event
+    const char* log;             // log prefix
+    const char* settings;        // settings file in ConfigDir
+    const wchar_t* splash;       // .bmp or .png beside the exe
+    const wchar_t* missing;      // message when neither the game files nor a disc image are found
+    std::vector<std::pair<const char*, const char*>> images;  // xbe file name, executable name
+    std::vector<Option> options;
+    // the settings file's toml::table, for what options cannot hold
+    void (*load)(const void* table);
+    void (*save)(void* table);
+    void (*init)();                // after the settings load, before the window and boot
+    void (*loaded)();              // image in memory, before its entry runs
+    void (*window)(void* hwnd);    // the game window is up, before boot
+    // window thread, each message after ImGui's; true returns result instead of the host's handling
+    bool (*message)(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
+    void (*ui)(double fps);        // each frame inside the ImGui frame, UiLock held
+    void (*pad)(int port, input::Pad& pad);  // a polled pad before the game gets it
+    void (*rumble)(int port, uint16_t& left, uint16_t& right);
+    // the shape of the frame the title draws for a display of this shape (width over height), for a title whose
+    // projection the game patches to fit any; null: the console's 16:9 or 4:3 (Widescreen)
+    float (*aspect)(float display);
+};
+extern const GameInfo kGame;
+
+// sleeps out the rest of the frame for the fps cap, and for the console's presentation interval: a title that
+// presents every vblanks-th 60 Hz blank (D3DPRESENT_INTERVAL_TWO is 2) never runs faster than 60 / vblanks
+void Pace(uint32_t vblanks = 1);
+
+}  // namespace app

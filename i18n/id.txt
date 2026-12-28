@@ -1,0 +1,87 @@
+Bahasa Indonesia
+Grafis
+Kontrol
+Kamera
+Umum
+Resolusi internal
+Filter anisotropik
+Ketajaman
+Kecerahan
+Kontras
+Saturasi
+Sensitivitas kamera
+Balik kamera atas/bawah
+Balik kamera kiri/kanan
+Zona mati stik
+Getaran
+Volume
+Bahasa menu
+Tampilkan layar ini saat game dimulai
+Tombol untuk membuka menu ini
+Pulihkan bawaan
+Ya
+Tidak
+Atas
+Bawah
+Kiri
+Kanan
+Silang
+Lingkaran
+Kotak
+Segitiga
+Disk Xbox milikmu, native di PS5
+Berkas
+Pengaturan
+Buat
+Tutorial
+Image disk (.iso)
+Jatuhkan .iso di sini atau klik untuk memilih
+Folder tujuan
+Telusuri
+Bahasa game
+Tampilkan layar pengaturan saat game dimulai
+BUAT FOLDER PS5
+BATAL
+Sedang bekerja…
+Folder PS5 sudah siap
+Pembuatan terhenti
+Buka folder
+Pilih .iso terlebih dahulu
+Pilih folder tujuan terlebih dahulu
+Siapkan disk Conker: Live & Reloaded Xbox milikmu (Eropa) dan salin menjadi berkas .iso.
+Pilih .iso dan folder tujuan, atur opsinya, lalu tekan Buat folder PS5.
+Di PS5, jalankan lingkungan homebrew, lalu buka server FTP dan ShadowMountPlus.
+Salin seluruh folder PPSA91989 ke /data/homebrew/ di PS5 dengan program FTP.
+Mount dengan ShadowMountPlus. Game muncul di layar utama.
+Layar pengaturan terbuka lebih dulu. Saat bermain, tahan L3 + R3 untuk membukanya lagi.
+Proyek penggemar tidak resmi, tidak terkait dengan Microsoft, Rare atau Sony. Tidak berisi berkas game: kamu perlu salinan sendiri.
+Memeriksa disk
+Menerjemahkan kode game
+Mengompilasi untuk PS5
+Menautkan dan menandatangani
+Menyalin berkas
+Folder ini sudah berisi PPSA91989. Pilih yang lain atau pindahkan.
+Disk ini tidak didukung. Harus Conker: Live & Reloaded untuk Xbox, Eropa.
+Berkas tidak dapat ditulis. Apakah ruang kosong cukup?
+Gambar sampul (opsional)
+Gambarmu sendiri untuk layar utama PS5. Jika kosong, gambar proyek yang dipakai.
+Lanjut
+Kembali
+Sampul
+Musik (opsional)
+Musik
+Kualitas
+Performa
+Seimbang
+Kualitas
+Ultra
+Kustom
+Gambar
+Rasio aspek
+Laju bingkai stabil
+Resolusi 3D turun sendiri di adegan berat, lalu naik lagi.
+Bingkai per detik
+MSAA
+SMAA
+Kotak langsung memukul
+Seperti PS5
