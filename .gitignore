@@ -1,0 +1,16 @@
+/.deps/
+/build/
+/dist/
+# never the game
+*.iso
+*.xbe
+*.xmv
+eboot.bin
+PPSA*/
+/engine/assets/
+/engine/generated/
+/ps5/x86_*
+__pycache__/
+# a cover the player put here (not ours to share)
+/cover.*
+/music.*

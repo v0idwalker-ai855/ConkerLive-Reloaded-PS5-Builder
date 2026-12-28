@@ -1,0 +1,19 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {"major": 3, "minor": 25, "patch": 0},
+    "configurePresets": [
+        {
+            "name": "zig-windows",
+            "displayName": "zig-windows (the pinned Zig; on Windows)",
+            "description": "What tools\\build.bat configures. Fetch the compiler first: cmake -P tools/fetch-toolchain.cmake",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/zig-windows",
+            "toolchainFile": "${sourceDir}/cmake/zig-windows.cmake",
+            "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"},
+            "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+        }
+    ],
+    "buildPresets": [
+        {"name": "zig-windows", "configurePreset": "zig-windows", "targets": ["Game"]}
+    ]
+}

@@ -1,0 +1,87 @@
+Türkçe
+Grafikler
+Kontroller
+Kamera
+Genel
+Dahili çözünürlük
+Anizotropik filtre
+Keskinlik
+Parlaklık
+Kontrast
+Doygunluk
+Kamera hassasiyeti
+Kamerayı yukarı/aşağı ters çevir
+Kamerayı sol/sağ ters çevir
+Çubuk ölü bölgesi
+Titreşim
+Ses düzeyi
+Menü dili
+Oyun başlarken bu ekranı göster
+Bu menüyü açan tuşlar
+Varsayılana dön
+Evet
+Hayır
+Yukarı
+Aşağı
+Sol
+Sağ
+Çarpı
+Daire
+Kare
+Üçgen
+Kendi Xbox diskiniz, PS5'te yerel
+Dosyalar
+Ayarlar
+Oluştur
+Kılavuz
+Disk görüntüsü (.iso)
+.iso dosyanızı buraya bırakın veya seçmek için tıklayın
+Hedef klasör
+Gözat
+Oyun dili
+Oyun başlarken ayar ekranını göster
+PS5 KLASÖRÜNÜ OLUŞTUR
+İPTAL
+Çalışıyor…
+PS5 klasörünüz hazır
+Oluşturma durdu
+Klasörü aç
+Önce .iso dosyanızı seçin
+Önce hedef klasörü seçin
+Kendi Conker: Live & Reloaded Xbox diskinizi (Avrupa) .iso dosyasına aktarın.
+.iso dosyasını ve hedef klasörü seçin, ayarları yapın ve PS5 klasörünü oluştur'a basın.
+PS5'te homebrew ortamınızı çalıştırın, ardından FTP sunucusunu ve ShadowMountPlus'ı açın.
+PPSA91989 klasörünün tamamını bir FTP programıyla PS5'teki /data/homebrew/ konumuna kopyalayın.
+ShadowMountPlus ile bağlayın. Oyun ana ekranda görünür.
+Önce ayar ekranı açılır. Oynarken yeniden açmak için L3 + R3 tuşlarını basılı tutun.
+Resmî olmayan hayran projesi; Microsoft, Rare veya Sony ile bağlantısı yoktur. Oyun dosyası içermez: kendi kopyanız gerekir.
+Disk denetleniyor
+Oyun kodu çevriliyor
+PS5 için derleniyor
+Bağlanıyor ve imzalanıyor
+Dosyalar kopyalanıyor
+Bu klasörde zaten PPSA91989 var. Başka bir klasör seçin veya onu taşıyın.
+Bu disk desteklenmiyor. Xbox için Conker: Live & Reloaded, Avrupa olmalı.
+Dosyalar yazılamadı. Yeterli boş alan var mı?
+Kapak görseli (isteğe bağlı)
+PS5 ana ekranı için kendi görseliniz. Seçilmezse projenin çizimi kullanılır.
+İleri
+Geri
+Kapak
+Müzik (isteğe bağlı)
+Müzik
+Kalite
+Performans
+Dengeli
+Kalite
+Ultra
+Özel
+Görüntü
+En boy oranı
+Sabit kare hızı
+Ağır sahnelerde 3D çözünürlüğü kendiliğinden düşer, sonra yeniden yükselir.
+Saniyedeki kare
+MSAA
+SMAA
+Kare doğrudan vurur
+PS5 gibi
