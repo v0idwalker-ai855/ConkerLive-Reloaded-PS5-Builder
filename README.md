@@ -10,6 +10,10 @@ Choose your settings on the PC, then create a complete **PPSA91989** folder read
 > **Status: early.** Version 0.1.0 starts and plays on a PS5 with firmware 14.23. Steady 120 pictures a second at the highest quality is not
 > reached yet: choose 60, or a lower quality, if the picture is not smooth. Please report with your log.
 
+> **New in 0.1.2**
+> - Water shows again: rivers and pools could stay invisible, and some particles too
+> - Saves and settings are kept outside the title's folder, so an update no longer deletes them
+>
 > **New in 0.1.1**
 > - The picture and the music on the PS5's home screen come from your own disc: the builder takes them from it on your PC
 > - The picture is redrawn for 4K by a small neural network that is part of the builder ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)). Nothing is sent anywhere
@@ -72,7 +76,11 @@ The settings screen opens first. Close it to start the game. Press **L3 + R3** t
 
 ### Update a title you already have
 
-Build the folder again and replace only `eboot.bin` and `sce_sys`. Your settings and saves are in `userdata`, which the builder never writes.
+Build the folder again and replace only `eboot.bin` and `sce_sys`. From version 0.1.2 on, your settings and saves
+are in `/data/ConkerLive-Reloaded` on the console, outside the title's folder, so you can also delete the folder before you copy the new one.
+
+**Coming from 0.1.0 or 0.1.1:** do not delete the old folder. Replace the two files in it and start the game once: it copies your saves out of
+`userdata` by itself.
 
 ![Graphics page](docs/screenshots/graphics.png)
 
@@ -101,7 +109,7 @@ them yet. Corrections are welcome in [`i18n`](i18n).
 | eboot.bin | The title, with the code compiled from your disc |
 | sce_sys/, sce_module/ | Title metadata, icon, background and runtime module |
 | assets/ | Your disc image and the settings of the first start |
-| userdata/ | Your settings and saves, made by the title |
+| userdata/ | Settings and saves of versions before 0.1.2. Now they are in `/data/ConkerLive-Reloaded` |
 | logs/console.log, logs/startup.log | Logs: attach both when you report a problem |
 
 The builder's own log is `%LOCALAPPDATA%\ConkerLive-Reloaded-PS5-Builder\last-build.log`.

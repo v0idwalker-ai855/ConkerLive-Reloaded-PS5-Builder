@@ -37,17 +37,58 @@ static void watch(int times) {
     }).detach();
 }
 
+// The player's saves and settings are kept outside the title's folder, so they outlive it: an update may replace the folder or delete it first.
+// Versions up to 0.1.1 kept them in the folder; what is there is copied over once and left where it is. Where the console does not let the title
+// write outside of its folder they stay in it, as before.
+static std::string player_folder(const std::string &inside) {
+    namespace fs = std::filesystem;
+    const std::string outside = "/data/ConkerLive-Reloaded", saves = "/LiveAndRecompiled", probe = outside + "/.write";
+    std::error_code error;
+    fs::create_directories(outside, error);
+    std::FILE *f = std::fopen(probe.c_str(), "wb");
+    const bool writes = f && std::fputc('1', f) != EOF;
+    if (f && std::fclose(f)) return inside;
+    if (!writes) return inside;
+    std::remove(probe.c_str());
+    if (!fs::exists(outside + saves, error) && fs::exists(inside + saves, error)) {
+        const fs::path part = outside + "/copying";  // renamed when all of it is there: half a copy is never taken for the saves
+        fs::remove_all(part, error);
+        error.clear();
+        const fs::path from = inside + saves;
+        fs::create_directories(part, error);
+        for (fs::recursive_directory_iterator i(from, error), end; !error && i != end; i.increment(error)) {
+            const fs::path there = part / i->path().lexically_relative(from);
+            const std::string name = i->path().filename().string();
+            if (i.depth() == 1 && (name == "X" || name == "Y" || name == "Z")) { i.disable_recursion_pending(); continue; }  // the game's own caches, hundreds of MB
+            if (i->is_directory(error)) fs::create_directories(there, error);
+            else if (!error) fs::copy_file(i->path(), there, error);
+            if (error) break;
+        }
+        if (!error) fs::rename(part, outside + saves, error);
+        if (error) {
+            std::fprintf(stderr, "[ps5] the saves could not be copied to %s: %s\n", outside.c_str(), error.message().c_str());
+            fs::remove_all(part, error);
+            return inside;
+        }
+        fs::copy_file(inside + "/env.txt", outside + "/env.txt", fs::copy_options::skip_existing, error);
+        std::fprintf(stderr, "[ps5] the saves were copied to %s\n", outside.c_str());
+    }
+    return outside;
+}
+
 extern "C" int main(int, char **) {
     prospero_startup_log("main: entered");
     int result = 1;
     try {
-        const std::string root = prospero_state_root(), user = root + "/userdata", cache = root + "/cache", logs = root + "/logs";
+        const std::string root = prospero_state_root(), inside = root + "/userdata", cache = root + "/cache", logs = root + "/logs";
         std::error_code error;
-        for (const std::string &folder : {user, cache, logs}) std::filesystem::create_directories(folder, error);
+        for (const std::string &folder : {inside, cache, logs}) std::filesystem::create_directories(folder, error);
         std::filesystem::rename(logs + "/console.log", logs + "/console.previous.log", error);
         std::freopen((logs + "/console.log").c_str(), "w", stderr);
         std::setvbuf(stderr, nullptr, _IOLBF, 4096);
         dup2(fileno(stderr), 1);
+        const std::string user = player_folder(inside);
+        std::fprintf(stderr, "[ps5] saves and settings: %s\n", user.c_str());
         // app/paths.cpp's four folders
         setenv("HOME", user.c_str(), 1);
         setenv("XDG_CONFIG_HOME", user.c_str(), 1);

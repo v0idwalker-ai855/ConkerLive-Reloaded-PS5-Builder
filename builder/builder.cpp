@@ -621,7 +621,7 @@ static fs::path build(const Settings &s) {
         at9[loop + 8 + 32] = 24;
         write_file(partial / L"sce_sys" / L"snd0.at9", at9.data(), at9.size());
     }
-    // What the title starts with the first time. What is changed on the console is kept in userdata, which this folder does not have, so copying a
+    // What the title starts with the first time. What is changed on the console is kept in /data/ConkerLive-Reloaded, not in this folder, so copying a
     // new folder over the old one keeps the player's settings and saves (ps5/main_ps5.cpp).
     static const char *const kGame[] = {"english", "english", "spanish", "french", "german", "italian", "japanese"};
     static const char *const kAspect[] = {"auto", "4:3", "16:9", "21:9", "32:9"};

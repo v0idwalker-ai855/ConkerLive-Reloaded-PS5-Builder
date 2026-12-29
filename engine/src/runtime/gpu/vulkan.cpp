@@ -1725,6 +1725,14 @@ bool VulkanBackend::PickDevice() {
         aniso_ = f.features.samplerAnisotropy;
         non_solid_ = f.features.fillModeNonSolid;
         tess_ = f.features.tessellationShader;
+#ifdef __PROSPERO__
+        // Not proven on the console yet: the water's own triangles are drawn there, with the ripples in its pixels. CK_TESS=1 (env.txt in
+        // /data/ConkerLive-Reloaded) tries the tessellated one
+        const char* tries = std::getenv("CK_TESS");
+        tess_ = tess_ && tries && *tries == '1';
+#else
+        if (std::getenv("CK_NO_TESS")) tess_ = false;
+#endif
         precise_ = f.features.occlusionQueryPrecise;
         demote_ = f13.shaderDemoteToHelperInvocation;
         custom_border_ = HasExtension(exts, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
@@ -3157,11 +3165,10 @@ VkPipeline VulkanBackend::FindPipeline(const PsoKey& k, const DrawShaders& sh) {
             return VK_NULL_HANDLE;
         }
     }
-    PipelineEntry e = MakePipelineEntry(k, sh);
-    record_.Add(shader_record::kPipeline, &e, sizeof(e));
     if (!pso) {
         uint64_t gh;
         const Spirv* gs = k.topo == uint32_t(Topology::Points) ? Compile(PointHlsl(), "main", "gs_5_0", gh) : nullptr;
+        if (pending_) return VK_NULL_HANDLE;  // still being compiled: nothing is known yet, so nothing is kept (kept as failed, it never showed)
         // a point list needs the geometry shader that sizes its points: without it there is no point size
         if (k.topo == uint32_t(Topology::Points) && !gs) {
             psos_[h] = VK_NULL_HANDLE;
@@ -3172,13 +3179,17 @@ VkPipeline VulkanBackend::FindPipeline(const PsoKey& k, const DrawShaders& sh) {
             std::string tess = TessHlsl(sh.shading);
             hs = Compile(tess, "hs", "hs_5_0", gh);
             ds = Compile(tess, "ds", "ds_5_0", gh);
+            if (pending_) return VK_NULL_HANDLE;
         }
         g_perf.psos++;
         auto t = std::chrono::steady_clock::now();
         pso = CreateDrawPipeline(k, *sh.vs_code, *sh.ps_code, gs, hs, ds);
-        if (!pso) LOGE("vulkan: pipeline creation failed");
+        if (!pso) LOGE("vulkan: pipeline creation failed (topology %u, shading %u, stages %d%d%d, %u samples)", uint32_t(k.topo), sh.shading, gs != nullptr, hs != nullptr, ds != nullptr, uint32_t(k.samples));
+        if (!pso && k.topo == uint32_t(Topology::Patches)) tess_ = false;  // from the next draw on without it, rather than not at all
         if (double ms = SinceMs(t); ms > 20) LOGR("vulkan: pipeline creation took %.0f ms", ms);
     }
+    PipelineEntry e = MakePipelineEntry(k, sh);
+    record_.Add(shader_record::kPipeline, &e, sizeof(e));
     psos_[h] = pso;
     return pso;
 }
