@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "text_data.hpp"
+#include "upscale.hpp"
 
 namespace fs = std::filesystem;
 using Bytes = std::vector<std::uint8_t>;
@@ -52,9 +53,6 @@ static const wchar_t *tr(int key) { return kTexts[g_lang][key]; }
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_STATIC
 #include "stb_image_write.h"
-#define DR_MP3_NO_STDIO
-#define DR_MP3_IMPLEMENTATION
-#include "dr_mp3.h"
 
 struct Fail : std::runtime_error {
     std::wstring text;
@@ -66,7 +64,7 @@ struct Cancelled {};
 static const char *const kPad[12] = {"cross", "circle", "square", "triangle", "r1", "l1", "l2", "r2", "options", "touchpad", "l3", "r3"};
 struct Settings {
     int pad[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, combo = 0;
-    fs::path iso, out, cover, music, objects;  // objects: for tests, a folder of compiled files that are taken as they are
+    fs::path iso, out, objects;  // objects: for tests, a folder of compiled files that are taken as they are
     int preset = 2;  // console/screen.cpp's kPresets
     int height = 1440, fps = 60, msaa = 4, aniso = 16, ao = 40, sharpen = 100;
     bool steady = true, smaa = true;
@@ -128,31 +126,42 @@ static std::string sha1(const Bytes &data) {
     return text;
 }
 
-// a file of the disc's top folder (XDVDFS: the root table is a tree of entries; read in order here). The game's partition is at the start of an
-// image made for playing, or behind the video part of a whole dump.
-static Bytes from_iso(const fs::path &iso, const std::string &wanted) {
+// a file of the disc, by its path in small letters with / between the folders, or `most` bytes of it from `begin` on (XDVDFS: a folder's table is a tree of entries; read in order here).
+// The game's partition is at the start of an image made for playing, or behind the video part of a whole dump.
+static Bytes from_iso(const fs::path &iso, const std::string &wanted, std::uint32_t begin = 0, std::uint32_t most = 64u << 20) {
     std::ifstream f(iso, std::ios::binary);
     for (const std::streamoff part : {(std::streamoff)0, (std::streamoff)0x18300000}) {
         std::uint8_t head[2048];
         f.clear();
         if (!f.seekg(part + 32 * 2048) || !f.read((char *)head, 2048) || std::memcmp(head, "MICROSOFT*XBOX*MEDIA", 20)) continue;
-        Bytes table(std::min<std::uint32_t>(le32(head + 24), 1u << 20));
-        f.seekg(part + (std::streamoff)le32(head + 20) * 2048);
-        if (!f.read((char *)table.data(), (std::streamsize)table.size())) continue;
-        for (std::size_t at = 0; at + 14 < table.size();) {
-            const std::uint8_t *e = &table[at];
-            const std::size_t n = e[13];
-            if (e[0] == 0xFF && e[1] == 0xFF) { at = (at / 2048 + 1) * 2048; continue; }  // a table's sector ends with these
-            if (at + 14 + n > table.size()) break;
-            std::string name((const char *)e + 14, n);
-            for (char &c : name) c = (char)std::tolower((unsigned char)c);
-            if (name == wanted) {
-                Bytes data(std::min<std::uint32_t>(le32(e + 8), 64u << 20));
-                f.seekg(part + (std::streamoff)le32(e + 4) * 2048);
+        std::uint32_t sector = le32(head + 20), size = le32(head + 24);
+        for (std::size_t from = 0; from <= wanted.size();) {  // one folder after the other
+            const std::size_t to = std::min(wanted.find('/', from), wanted.size());
+            const std::string step = wanted.substr(from, to - from);
+            const bool last = to == wanted.size();
+            Bytes table(std::min<std::uint32_t>(size, 1u << 20));
+            f.clear(), f.seekg(part + (std::streamoff)sector * 2048);
+            if (!f.read((char *)table.data(), (std::streamsize)table.size())) break;
+            bool found = false;
+            for (std::size_t at = 0; at + 14 < table.size();) {
+                const std::uint8_t *e = &table[at];
+                const std::size_t n = e[13];
+                if (e[0] == 0xFF && e[1] == 0xFF) { at = (at / 2048 + 1) * 2048; continue; }  // a table's sector ends with these
+                if (at + 14 + n > table.size()) break;
+                std::string name((const char *)e + 14, n);
+                for (char &c : name) c = (char)std::tolower((unsigned char)c);
+                if (name == step && !(e[12] & 0x10) == last) { sector = le32(e + 4), size = le32(e + 8), found = true; break; }
+                at += (14 + n + 3) / 4 * 4;
+            }
+            if (!found) break;
+            if (last) {
+                if (begin > size) throw Fail(L"The disc image is incomplete.");
+                Bytes data(std::min(size - begin, most));
+                f.seekg(part + (std::streamoff)sector * 2048 + begin);
                 if (!f.read((char *)data.data(), (std::streamsize)data.size())) throw Fail(L"The disc image is incomplete.");
                 return data;
             }
-            at += (14 + n + 3) / 4 * 4;
+            from = to + 1;
         }
     }
     throw Fail(tr(T_b_wrong_disc));
@@ -215,7 +224,7 @@ static void must(const std::wstring &what, const std::wstring &command, const fs
     }
 }
 
-// ---------------------------------------------------------------- the player's own cover: icon and backgrounds are made from it on this PC only
+// ---------------------------------------------------------------- the pictures of the home screen: made from the disc's own, on this PC only
 struct Part { int X, Y, Width, Height; };
 struct Image {
     UINT w = 0, h = 0;
@@ -316,6 +325,57 @@ static Image cover_wide(const Image &i, UINT w, UINT h) {
         }
     return out;
 }
+// The picture the game shows while it loads, from the player's own disc image: 640 x 480 of a DXT1 texture of 1024 x 512 at the file's end. Nothing
+// of it is in this project; without it (or with another picture chosen) the project's own art is used.
+static Image disc_art(const fs::path &iso) {
+    const Bytes file = from_iso(iso, "dvddata/aid/texture/frontend/tips/backgroundreloaded/default.rba");
+    constexpr std::size_t kSize = 1024 * 512 / 2;
+    if (file.size() < kSize || file.size() > kSize + 4096) throw no_image();
+    const std::uint8_t *data = &file[file.size() - kSize];
+    std::uint8_t light[256];  // it is dark, for the bar and the text over it
+    for (int v = 0; v < 256; ++v) {
+        const float up = std::max(0.f, (v / 255.f - .01f) * 1.38f), soft = up < .6f ? up : .6f + .4f * (1 - std::exp((.6f - up) / .4f));  // white parts keep their shades
+        light[v] = (std::uint8_t)(std::pow(soft, .86f) * 255 + .5f);
+    }
+    Image raw{640, 480, std::vector<std::uint32_t>(640 * 480)};
+    for (int by = 0; by < 120; ++by)
+        for (int bx = 0; bx < 160; ++bx) {
+            const std::uint8_t *b = data + (by * 256 + bx) * 8;
+            const int c0 = b[0] | b[1] << 8, c1 = b[2] | b[3] << 8;
+            int c[4][3];
+            for (int k = 0; k < 3; ++k) {
+                const auto of = [k](int v) { return k == 1 ? (v >> 5 & 63) * 255 / 63 : (k ? v >> 11 : v & 31) * 255 / 31; };  // blue, green, red
+                c[0][k] = of(c0), c[1][k] = of(c1);
+                c[2][k] = c0 > c1 ? (2 * c[0][k] + c[1][k]) / 3 : (c[0][k] + c[1][k]) / 2, c[3][k] = c0 > c1 ? (c[0][k] + 2 * c[1][k]) / 3 : 0;
+            }
+            const std::uint32_t bits = le32(b + 4);
+            for (int i = 0; i < 16; ++i) {
+                const int *p = c[bits >> (2 * i) & 3];
+                raw.px[(by * 4 + i / 4) * 640 + bx * 4 + i % 4] = 0xFF000000u | light[p[2]] << 16 | light[p[1]] << 8 | light[p[0]];
+            }
+        }
+    return raw;
+}
+static constexpr Part kIcon = {190, 8, 410, 410}, kWide = {0, 51, 640, 360};  // the squirrel and the name; all of it above the bar
+// The disc's picture is made for a television of 480 lines. For the console it is drawn four times larger by a small neural network (upscale.hpp;
+// its numbers are inside this program), and the wide one a second time, so its edges are clean on a 4K display.
+static Image enlarged(const Image &i) {
+    static const Upscaler network = [] {
+        const HRSRC r = FindResourceW(nullptr, L"UPSCALE", (LPCWSTR)RT_RCDATA);
+        const std::uint8_t *p = r ? static_cast<const std::uint8_t *>(LockResource(LoadResource(nullptr, r))) : nullptr;
+        return Upscaler(p ? Bytes(p, p + SizeofResource(nullptr, r)) : Bytes());
+    }();
+    if (!network) throw std::runtime_error("the program is incomplete: UPSCALE");
+    Image out{i.w * 4, i.h * 4, network.run(i.px, (int)i.w, (int)i.h, [] { return (bool)g_cancel; })};
+    check();
+    return out;
+}
+static void home_pictures(const Image &art, Image &icon, Image &wide) {
+    const Image large = enlarged(art);
+    const auto part = [](Part p) { return Part{p.X * 4, p.Y * 4, p.Width * 4, p.Height * 4}; };
+    icon = scaled(large, part(kIcon), 512, 512);
+    wide = scaled(enlarged(scaled(large, part(kWide), 1920, 1080)), {0, 0, 7680, 4320}, 3840, 2160);
+}
 static void write_png(const Image &i, const fs::path &file) {
     std::vector<std::uint8_t> rgb(i.px.size() * 3);
     for (std::size_t k = 0; k < i.px.size(); ++k) rgb[k * 3] = i.px[k] >> 16, rgb[k * 3 + 1] = i.px[k] >> 8, rgb[k * 3 + 2] = i.px[k];
@@ -391,42 +451,26 @@ static void write_dds(const Image &i, const fs::path &file) {
     write_file(file, d.data(), d.size());
 }
 
-// ---------------------------------------------------------------- the player's own music: heard here and on the console's home screen
+// ---------------------------------------------------------------- the music of the home screen: the main menu's, from the disc, heard here too
 struct Sound {
     UINT rate = 0;
     std::vector<std::int16_t> samples;  // left, right, left…
 };
-static Fail no_sound() { return Fail(L"The music could not be read. Use an MP3 or a 16-bit WAV file."); }
-static Sound load_sound(const fs::path &file) {
-    const Bytes data = read_file(file);
+// The menu's songs are in a wave bank (XWB, version 3) as 16-bit stereo. The first is the pub's; the part that the game repeats lasts 85 seconds.
+static Sound disc_sound(const fs::path &iso) {
+    static const char bank[] = "dvddata/audio/m_frontend_lp.xwb";
+    const Bytes head = from_iso(iso, bank, 0, 4096);
+    if (head.size() < 4096 || std::memcmp(head.data(), "WBND", 4) || le32(&head[4]) != 3) throw Fail(L"The disc's music is of an unknown kind.");
+    const std::uint32_t entries = le32(&head[16]), waves = le32(&head[32]);
+    if (entries > 4096 - 24) throw Fail(L"The disc's music is of an unknown kind.");
+    const std::uint8_t *e = &head[entries];
+    const std::uint32_t format = le32(e + 4), from = le32(e + 8), loop = le32(e + 16), size = le32(e + 20);
     Sound s;
-    const auto u16 = [&](std::size_t at) { return (UINT)(data[at] | data[at + 1] << 8); };
-    const auto u32 = [&](std::size_t at) { return u16(at) | u16(at + 2) << 16; };
-    const std::int16_t *pcm = nullptr;
-    std::size_t frames = 0;
-    UINT channels = 0;
-    drmp3_int16 *mp3 = nullptr;
-    if (data.size() > 44 && !std::memcmp(data.data(), "RIFF", 4) && !std::memcmp(&data[8], "WAVE", 4)) {
-        UINT bits = 0;
-        for (std::size_t at = 12; at + 8 <= data.size();) {
-            const std::size_t size = std::min<std::size_t>(u32(at + 4), data.size() - at - 8);
-            if (!std::memcmp(&data[at], "fmt ", 4) && size >= 16) channels = u16(at + 10), s.rate = u32(at + 12), bits = u16(at + 22);
-            if (!std::memcmp(&data[at], "data", 4) && channels && bits == 16) { pcm = reinterpret_cast<const std::int16_t *>(&data[at + 8]), frames = size / 2 / channels; break; }
-            at += 8 + size + (size & 1);
-        }
-    } else {
-        drmp3_config config{};
-        drmp3_uint64 count = 0;
-        mp3 = drmp3_open_memory_and_read_pcm_frames_s16(data.data(), data.size(), &config, &count, nullptr);
-        pcm = mp3, frames = (std::size_t)count, channels = config.channels, s.rate = config.sampleRate;
-    }
-    if (pcm && frames && (channels == 1 || channels == 2) && s.rate >= 8000 && s.rate <= 192000) {
-        frames = std::min<std::size_t>(frames, (std::size_t)s.rate * 600);
-        s.samples.resize(frames * 2);
-        for (std::size_t i = 0; i < frames; ++i) s.samples[i * 2] = pcm[i * channels], s.samples[i * 2 + 1] = pcm[i * channels + channels - 1];
-    }
-    drmp3_free(mp3, nullptr);
-    if (s.samples.size() < s.rate) throw no_sound();
+    s.rate = format >> 5 & 0x3FFFF;
+    if ((format & 3) || (format >> 2 & 7) != 2 || !(format >> 31) || s.rate != 44100 || size < s.rate * 4 || size > s.rate * 4 * 87) throw Fail(L"The disc's music is of an unknown kind.");
+    const Bytes data = from_iso(iso, bank, waves + from + loop, size / 4 * 4);
+    s.samples.resize(data.size() / 4 * 2);
+    std::memcpy(s.samples.data(), data.data(), s.samples.size() * 2);
     return s;
 }
 static void write_wav(const Sound &s, float gain, const fs::path &file) {
@@ -482,8 +526,6 @@ static fs::path build(const Settings &s) {
     fs::create_directories(work / L"assets"), fs::create_directories(work / L"config"), fs::create_directories(work / L"obj");
 
     g_stage = 2;
-    if (!s.music.empty()) load_sound(s.music);
-    if (!s.cover.empty()) load_image(s.cover);  // a picture that cannot be read is noticed before the long part
     say(L"2/6  Translating the game's code to C++…");
     g_percent = 3;
     // The translator only takes paths in plain letters, so it works inside the work folder with short names
@@ -555,29 +597,20 @@ static fs::path build(const Settings &s) {
     g_stage = 5;
     say(L"5/6  Copying the title's files and the disc image…");
     copy_tree(tools / L"title", partial);
-    if (s.cover.empty()) {
-        const Image own = cover_wide(load_image(tools / L"background.png"), 3840, 2160);
+    {
+        Image own, icon;
+        try {
+            const Image art = disc_art(s.iso);
+            say(L"     Making the icon and the backgrounds from the disc image, redrawn for 4K. This can take a minute or two");
+            home_pictures(art, icon, own);
+        } catch (const Fail &) { own = cover_wide(load_image(tools / L"background.png"), 3840, 2160); }
+        if (icon.w) write_png(icon, partial / L"sce_sys" / L"icon0.png");
         write_dds(own, partial / L"sce_sys" / L"pic0.dds"), write_dds(own, partial / L"sce_sys" / L"pic1.dds");
-    } else {
-        say(L"     Making the icon and the backgrounds from " + s.cover.filename().wstring());
-        const Image cover = load_image(s.cover);
-        write_png(cover_icon(cover, 512), partial / L"sce_sys" / L"icon0.png");
-        const Image picture = cover_wide(cover, 3840, 2160);
-        write_dds(picture, partial / L"sce_sys" / L"pic0.dds");
-        write_dds(picture, partial / L"sce_sys" / L"pic1.dds");
     }
-    if (!s.music.empty()) {  // the console plays it while the game is selected on the home screen
-        say(L"     Making the home screen's music from " + s.music.filename().wstring());
-        Sound song = load_sound(s.music);
-        // The console takes 2 MB: 85 seconds at 192 kbit/s (at lower rates some decoders find faults in what the encoder writes). A longer song
-        // ends there, softly, and starts again.
-        if (const std::size_t most = (std::size_t)song.rate * 85, soft = (std::size_t)song.rate * 4; song.samples.size() / 2 > most) {
-            song.samples.resize(most * 2);
-            for (std::size_t i = 0; i < soft * 2; ++i) {
-                std::int16_t &v = song.samples[song.samples.size() - 1 - i];
-                v = (std::int16_t)(v * (float)(i / 2) / soft);
-            }
-        }
+    Sound song;
+    try { song = disc_sound(s.iso); } catch (const Fail &) { say(L"     The disc's music was not found: the title has none on the home screen"); }
+    if (!song.samples.empty()) {  // the console plays it while the game is selected on the home screen. It takes 2 MB: 87 seconds at 192 kbit/s
+        say(L"     Making the home screen's music from the disc image");
         write_wav(song, .5f, work / L"music.wav");  // as loud as the console's own sounds
         must(L"wav_to_at9", q(tools / L"wav_to_at9.exe") + L" music.wav snd0.at9", work);
         Bytes at9 = read_file(work / L"snd0.at9");
@@ -790,24 +823,15 @@ static void go(Page p) {
     if (p == g_page) return;
     g_page_step = p > g_page ? 1 : -1, g_page = p, g_page_in = 0, g_open_list = 0, g_focus = 0;
 }
-// a cover.jpg (or .png and so on) and a music.mp3 (or .wav) beside the builder or beside the disc image are taken by themselves
-static void find_cover(const fs::path &folder) {
-    if (folder.empty()) return;
-    std::error_code e;
-    const auto look = [&](fs::path &to, const wchar_t *name, std::initializer_list<const wchar_t *> kinds) {
-        if (to.empty()) for (const wchar_t *kind : kinds) if (const fs::path p = folder / (std::wstring(name) + kind); fs::is_regular_file(p, e)) { to = p; return; }
-    };
-    look(g_set.cover, L"cover", {L".jpg", L".png", L".jpeg", L".bmp"}), look(g_set.music, L"music", {L".mp3", L".wav"});
-}
-static fs::path pick(int what) {  // 0 the disc image, 1 a folder, 2 a picture, 3 music
+static fs::path pick(int what) {  // 0 the disc image, 1 a folder
     const bool folder = what == 1;
     IFileDialog *d = nullptr;
     fs::path out;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out;
     if (folder) d->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
     else {
-        const COMDLG_FILTERSPEC types[] = {{L"Xbox (*.iso)", L"*.iso"}, {L"PNG, JPG, BMP", L"*.png;*.jpg;*.jpeg;*.bmp"}, {L"MP3, WAV", L"*.mp3;*.wav"}};
-        d->SetFileTypes(1, types + (what == 2 ? 1 : what == 3 ? 2 : 0));
+        const COMDLG_FILTERSPEC types[] = {{L"Xbox (*.iso)", L"*.iso"}};
+        d->SetFileTypes(1, types);
     }
     IShellItem *item = nullptr;
     PWSTR path = nullptr;
@@ -892,14 +916,14 @@ static void music_stop() {
 }
 static void music() {
     Player &m = g_player;
-    if (m.of != g_set.music) {
+    if (m.of != g_set.iso) {
         music_stop();
-        m.of = g_set.music, m.load.reset();
+        m.of = g_set.iso, m.load.reset();
         if (!m.of.empty()) {
             m.load = std::make_shared<Player::Load>();
             std::thread([to = m.load, file = m.of] {
                 try {
-                    to->sound = load_sound(file);
+                    to->sound = disc_sound(file);
                     for (std::int16_t &v : to->sound.samples) v = (std::int16_t)(v * .35f);  // behind the window, not in front of it
                     to->state = 1;
                 } catch (...) { to->state = 2; }
@@ -907,7 +931,6 @@ static void music() {
         }
     }
     if (!m.load) return;
-    if (m.load->state == 2) { note(no_sound().text), g_set.music.clear(); return; }
     if (m.load->state != 1) return;
     if (!m.out && m.on) {
         const Sound &s = m.load->sound;
@@ -943,7 +966,7 @@ static void sidebar() {
         if (done) circle(mx(kSideW - 32, 0), 140 + i * 52.f, 4, kGreen);
         if (i == P_build && g_busy) circle(mx(kSideW - 32, 0), 140 + i * 52.f, 4 + (float)std::sin(g_now * 6), kGold);
     }
-    if (!g_set.music.empty()) toggle(T_b_music_short, g_player.on, 14, kH - 108, kSideW - 28);
+    if (g_player.load && g_player.load->state == 1) toggle(T_b_music_short, g_player.on, 14, kH - 108, kSideW - 28);
     std::vector<std::wstring> languages;
     for (int i = 0; i < kLangCount; ++i) languages.push_back(kTexts[i][T_name]);
     int now = g_lang;
@@ -992,7 +1015,7 @@ static void page_files(float x, float w) {
     for (int i = 0; i < 2; ++i) line(cx + 14 * std::cos(turn + i * 3.14159f), cy + 14 * std::sin(turn + i * 3.14159f), cx + 29 * std::cos(turn + i * 3.14159f), cy + 29 * std::sin(turn + i * 3.14159f), kText, 3, .35f);
     words(ok ? g_set.iso.filename().wstring() : tr(T_b_iso), {d.x + 24, d.y + 134, d.w - 48, 30}, 18, ok ? kGreen : kText, 1, true);
     words(ok ? g_set.iso.parent_path().wstring() : tr(T_b_drop), {d.x + 24, d.y + 164, d.w - 48, 24}, 13, kSoft, 1);
-    if (a.click) if (const fs::path p = pick(0); !p.empty()) g_set.iso = p, find_cover(p.parent_path());
+    if (a.click) if (const fs::path p = pick(0); !p.empty()) g_set.iso = p;
     words(tr(T_b_output), at(x, 370, w, 24), 15, kText, 0, true);
     const Rect o = at(x, 400, w - 140, 46);
     fill(o, 12, kCard, .95f);
@@ -1019,22 +1042,24 @@ static ID2D1Bitmap *bitmap(const Image &i) {
     return b;
 }
 static void preview() {
-    if (g_preview.of != g_set.cover) {
+    if (const fs::path of = g_set.iso; g_preview.of != of) {
         drop(g_preview.square), drop(g_preview.wide);
-        g_preview.of = g_set.cover, g_preview.target = nullptr, g_preview.made = std::make_shared<Pictures>();
-        const bool own = !g_set.cover.empty();
-        std::thread([to = g_preview.made, own, file = own ? g_set.cover : kit() / L"title" / L"sce_sys" / L"icon0.png"] {
+        g_preview.of = of, g_preview.target = nullptr, g_preview.made = std::make_shared<Pictures>();
+        std::thread([to = g_preview.made, file = of] {
             try {
-                const Image i = load_image(file);
+                if (!file.empty()) try {
+                    const Image art = disc_art(file);
+                    to->square = scaled(art, kIcon, 260, 260), to->wide = scaled(art, kWide, 464, 260), to->state = 1;
+                    return;
+                } catch (const Fail &) {}
+                const Image i = load_image(kit() / L"title" / L"sce_sys" / L"icon0.png");
                 to->square = cover_icon(i, 260);
-                if (own) to->wide = cover_wide(i, 464, 260);
                 to->state = 1;
             } catch (...) { to->state = 2; }
         }).detach();
     }
     const int state = g_preview.made->state;
     if (state == 0) g_moving = true;
-    if (state == 2 && !g_set.cover.empty()) note(no_image().text), g_set.cover.clear();
     if (state == 1 && g_preview.target != g_rt) {  // bitmaps belong to the window's target: made again with a new one
         drop(g_preview.square), drop(g_preview.wide);
         g_preview.target = g_rt, g_preview.square = bitmap(g_preview.made->square);
@@ -1046,33 +1071,23 @@ static void picture(ID2D1Bitmap *b, Rect r, float a) {
     const D2D1_RECT_F to{r.x, r.y, r.x + r.w, r.y + r.h};
     g_rt->DrawBitmap(b, &to, a, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
 }
-static void page_cover(float x, float w) {
+static void page_cover(float x, float w) {  // shows what the title gets from the disc; there is nothing to choose
     title(tr(T_b_cover), x);
     words(tr(T_b_cover_info), at(x, 94, w, 40), 14, kSoft, 0, false, true);
     preview();
-    const Rect c = at(x, 146, w, 306);
-    const Act a = press(c);
-    fill(c, 20, mix(kCard, kOver, a.hot), .92f);
-    const float lift = 3 * a.hot;
-    const bool own = g_preview.wide;  // the project's own art shows its icon alone
-    const Rect icon = at(own ? x + 22 : x + (w - 260) / 2, 169 - lift, 260, 260), back = at(x + w - 22 - 420, 187 - lift, 420, 236);
-    fill({icon.x - 4, icon.y + 4, icon.w + 8, icon.h + 6}, 14, {0, 0, 0}, .4f);
-    if (own) fill({back.x - 4, back.y + 4, back.w + 8, back.h + 6}, 14, {0, 0, 0}, .4f);
+    fill(at(x, 146, w, 306), 20, kCard, .92f);
+    const bool both = g_preview.wide;  // the project's own art shows its icon alone
+    const Rect icon = at(both ? x + 22 : x + (w - 260) / 2, 169, 260, 260), back = at(x + w - 22 - 420, 181, 420, 236);
+    for (const Rect &r : {icon, back}) if (&r == &icon || both) fill({r.x - 4, r.y + 4, r.w + 8, r.h + 6}, 14, {0, 0, 0}, .4f);
     picture(g_preview.square, icon, 1), picture(g_preview.wide, back, 1);
-    stroke(icon, 6, mix(kLine, kGold, a.hot), 1, 2);
-    if (own) stroke(back, 6, mix(kLine, kGold, a.hot), 1, 2);
-    if (a.click) if (const fs::path p = pick(2); !p.empty()) g_set.cover = p;
-    const Rect n = at(x, 468, w - 290, 46);
-    fill(n, 12, kCard, .95f);
-    words(g_set.cover.empty() ? L"Conker: Live & Reloaded" : g_set.cover.filename().wstring(), at(x + 16, 468, w - 322, 46), 14, g_set.cover.empty() ? kSoft : kGreen);
-    if (button(tr(T_b_browse), at(x + w - 278, 468, 133, 46), false)) if (const fs::path p = pick(2); !p.empty()) g_set.cover = p;
-    if (button(tr(T_defaults), at(x + w - 133, 468, 133, 46), false, !g_set.cover.empty(), 13)) g_set.cover.clear();
-    fill(at(x, 526, w - 290, 46), 12, kCard, .95f);
-    const float mx0 = mx(x + 26, 0);  // a note
-    circle(mx0 - 4, 555, 3.6f, kGold), circle(mx0 + 6, 552, 3.6f, kGold), line(mx0 - 1, 555, mx0 - 1, 541, kGold, 1.8f), line(mx0 + 9, 552, mx0 + 9, 538, kGold, 1.8f), line(mx0 - 1, 541, mx0 + 9, 538, kGold, 2.4f);
-    words(g_set.music.empty() ? tr(T_b_music) : g_set.music.filename().wstring(), at(x + 48, 526, w - 354, 46), 14, g_set.music.empty() ? kSoft : kGreen);
-    if (button(tr(T_b_browse), at(x + w - 278, 526, 133, 46), false)) if (const fs::path p = pick(3); !p.empty()) g_set.music = p, g_player.on = true;
-    if (button(tr(T_defaults), at(x + w - 133, 526, 133, 46), false, !g_set.music.empty(), 13)) g_set.music.clear();
+    stroke(icon, 6, kLine, 1, 2);
+    if (both) stroke(back, 6, kLine, 1, 2);
+    if (g_player.load && g_player.load->state == 1) {
+        fill(at(x, 468, w, 46), 12, kCard, .95f);
+        const float n = mx(x + 26, 0);  // a note
+        circle(n - 4, 497, 3.6f, kGold), circle(n + 6, 494, 3.6f, kGold), line(n - 1, 497, n - 1, 483, kGold, 1.8f), line(n + 9, 494, n + 9, 480, kGold, 1.8f), line(n - 1, 483, n + 9, 480, kGold, 2.4f);
+        words(tr(T_b_music_short), at(x + 48, 468, w - 64, 46), 14, kText);
+    }
     steps(x, w);
 }
 struct Preset { int height, msaa, aniso, ao; bool smaa; };  // engine/src/conker/console/screen.cpp has the same; here as places in the lists
@@ -1348,13 +1363,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM a, LPARAM b) {
         wchar_t p[32768];
         std::error_code e;
         if (DragQueryFileW((HDROP)a, 0, p, 32768)) {
-            std::wstring kind = fs::path(p).extension().wstring();
-            for (wchar_t &c : kind) c = towlower(c);
-            const bool picture = kind == L".png" || kind == L".jpg" || kind == L".jpeg" || kind == L".bmp";
-            const bool sound = kind == L".mp3" || kind == L".wav";
-            (picture ? g_set.cover : sound ? g_set.music : fs::is_directory(p, e) ? g_set.out : g_set.iso) = p;
-            if (!picture && !sound) find_cover(g_set.iso.parent_path()), go(P_files);
-            else if (g_reached >= P_cover) go(P_cover);
+            (fs::is_directory(p, e) ? g_set.out : g_set.iso) = p, go(P_files);
         }
         DragFinish((HDROP)a);
         return 0;
@@ -1436,7 +1445,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         g_console = true, g_lang = 0;
         Settings s;
         s.iso = argv[2], s.out = argv[3];
-        for (int i = 4; i < argc; ++i) if (!std::wcscmp(argv[i], L"--objects") && i + 1 < argc) s.objects = argv[i + 1]; else if (!std::wcscmp(argv[i], L"--cover") && i + 1 < argc) s.cover = argv[i + 1]; else if (!std::wcscmp(argv[i], L"--music") && i + 1 < argc) s.music = argv[i + 1];
+        for (int i = 4; i < argc; ++i) if (!std::wcscmp(argv[i], L"--objects") && i + 1 < argc) s.objects = argv[i + 1];
         try { build(s); return 0; }
         catch (const Fail &f) { say(L"ERROR: " + f.text); }
         catch (const std::exception &e) { say(L"ERROR: " + wide(e.what())); }
@@ -1447,11 +1456,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (!std::wcscmp(argv[i], L"--page")) g_page = (Page)std::clamp(_wtoi(argv[i + 1]), 0, P_count - 1), g_reached = g_page == P_tutorial ? P_files : g_page;
         if (!std::wcscmp(argv[i], L"--iso")) g_set.iso = argv[i + 1];
         if (!std::wcscmp(argv[i], L"--out")) g_set.out = argv[i + 1];
-        if (!std::wcscmp(argv[i], L"--cover")) g_set.cover = argv[i + 1];
-        if (!std::wcscmp(argv[i], L"--music")) g_set.music = argv[i + 1];
     }
-    find_cover(kit().parent_path());
-    find_cover(g_set.iso.parent_path());
     // in the window the lists' places are kept, not the values
     g_set.height = 3, g_set.fps = 1, g_set.msaa = 2, g_set.aniso = 4;
 

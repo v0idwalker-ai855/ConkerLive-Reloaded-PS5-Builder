@@ -63,12 +63,11 @@ Dosyalar kopyalanıyor
 Bu klasörde zaten PPSA91989 var. Başka bir klasör seçin veya onu taşıyın.
 Bu disk desteklenmiyor. Xbox için Conker: Live & Reloaded, Avrupa olmalı.
 Dosyalar yazılamadı. Yeterli boş alan var mı?
-Kapak görseli (isteğe bağlı)
-PS5 ana ekranı için kendi görseliniz. Seçilmezse projenin çizimi kullanılır.
+Kapak · Müzik
+PS5 ana ekranı kendi diskinizin görselini ve menü müziğini kullanır. Bunlar bu bilgisayarda diskten alınır.
 İleri
 Geri
 Kapak
-Müzik (isteğe bağlı)
 Müzik
 Kalite
 Performans

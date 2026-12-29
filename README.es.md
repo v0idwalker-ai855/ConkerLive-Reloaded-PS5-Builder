@@ -10,6 +10,11 @@ Eliges las opciones en el PC y se crea una carpeta **PPSA91989** completa, lista
 > **Estado: inicial.** La versión 0.1.0 arranca y se juega en una PS5 con firmware 14.23. Todavía no llega a 120 imágenes por segundo constantes con
 > la calidad máxima: si no va fluido, elige 60 o una calidad más baja. Si informas de un fallo, adjunta el registro.
 
+> **Novedades de la 0.1.1**
+> - La imagen y la música de la pantalla de inicio de la PS5 salen de tu propio disco: el builder las saca de él en tu PC
+> - Una pequeña red neuronal incluida en el builder redibuja la imagen para 4K ([Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)). No se envía nada a internet
+> - Las esperas del controlador gráfico ya no ocupan el procesador (de [PS5SX2](https://github.com/Swordpdf/PS5SX2))
+
 ## Qué es
 
 - **Es un programa de Windows, no el juego.** Le das tu imagen de disco y crea en tu PC un título de PS5.

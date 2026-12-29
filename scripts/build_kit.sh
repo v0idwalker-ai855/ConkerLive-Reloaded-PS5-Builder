@@ -71,5 +71,6 @@ for f in "$out"/*.exe "$kit"/*.exe; do
   if llvm-objdump-18 -d --no-show-raw-insn "$f" | grep -qE '%gs:(0x58|88)'; then echo "$f reads the system's thread-local slots" >&2; exit 1; fi
 done
 cp "$root"/{LICENSE,CREDITS.md,LEGAL.md} "$root"/README*.md "$out/"; cp "$S"/prospero/builder/Assets/licenses/* "$out/licenses/"
+cp "$root/builder/upscale-LICENSE.txt" "$out/licenses/Real-ESRGAN-BSD-3-CLAUSE.txt"
 cp "$R/thirdparty/libatrac9/LICENSE" "$out/licenses/LibAtrac9.txt"; cp "$root/engine/THIRD_PARTY.txt" "$out/licenses/Live-and-Recompiled-third-party.txt"
 du -sh "$out"

@@ -63,12 +63,11 @@ Dateien werden kopiert
 Dieser Ordner enthält bereits PPSA91989. Wähle einen anderen oder verschiebe ihn.
 Diese Disc wird nicht unterstützt. Nötig ist Conker: Live & Reloaded für Xbox, Europa.
 Die Dateien konnten nicht geschrieben werden. Ist genug Speicher frei?
-Titelbild (optional)
-Dein eigenes Bild für den Startbildschirm der PS5. Ohne Auswahl gilt das Bild des Projekts.
+Titelbild · Musik
+Der Startbildschirm der PS5 bekommt das Bild und die Menümusik deiner eigenen Disc. Beides wird auf diesem PC daraus gelesen.
 Weiter
 Zurück
 Titelbild
-Musik (optional)
 Musik
 Qualität
 Leistung
